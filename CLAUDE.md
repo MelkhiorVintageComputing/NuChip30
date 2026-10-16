@@ -1,0 +1,79 @@
+# NuChip30 — SystemVerilog MC68030 ↔ NuBus host bridge
+
+A from-scratch SystemVerilog bridge between an MC68030 processor bus and NuBus (IEEE
+1196-1987, the original NuBus — not NuBus'90). Modelled on what Apple's **NuChip 30** does
+in the Macintosh IIci (DCDMF ch.1): it is the *host* side of NuBus.
+
+- CPU → NuBus: 68030 accesses to `$6000_0000`–`$FFFF_FFFF` become NuBus transactions.
+- NuBus → host: cards master into host RAM (and ROM) through 68030 BR/BG/BGACK.
+- The chassis bus timeout (256 cycles).
+- Locking: CPU RMC → attention-resource-lock / bus lock / attention-null; a card's
+  resource-locked tenure → processor bus held.
+- Optional `/CLK` and `/RESET` generation in a separate module.
+
+Short-term target: FPGA, Artix-7 first.
+
+## Hard rules
+
+### `Inputs/` is immutable
+
+Nothing under `Inputs/` may be modified, ever. `../RD68021` and `../RD68031` (the
+author's 68020/68030 cores) may be read and copied from (same licence, CERN-OHL-S-2.0)
+but never modified.
+
+### The documents are the reference
+
+`Inputs/NuBusFPGA/` is a working NuBus *card* (Migen); it is useful but not a golden
+model, and it is a card, not a host. The arbiter of behaviour is the documentation:
+
+| Need | Read |
+|---|---|
+| NuBus protocol | `Inputs/doc/ieee-standard-for-a-simple-32bit-backplane-bus-nubus.pdf` (IEEE; PDF page = printed + 2). Table 1 is OCR-damaged: use DCDMF table 3-1 |
+| The Mac's NuBus, the NuChip, byte lanes, locking, nonaligned accesses | `Inputs/doc/Designing_Cards_and_Drivers_for_the_Macintosh_Family_3rd_Edition_1992.pdf` (DCDMF; PDF page = printed + 41). Ch.1 p31–35, ch.2–4 p37–105, ch.7 p131–139 |
+| 68030 bus | `Inputs/MC68030_Doc_More_Readable/MC68030UM_split/09-section-07-bus-operation.pdf` (UM §7) |
+| 68030 signals | `.../MC68030UM_split/07-section-05-signal-description.pdf` |
+| 68030 AC timing | `Inputs/MC68030_Doc_More_Readable/MC68030EC_split/` |
+
+`doc/spec.md` distils every fact the RTL relies on, with its citation, and records each
+**Decision** made where the documents are silent. Update it when you learn something.
+Read PDFs with `pdftotext -layout -f N -l M file -`.
+
+### No initialisation outside reset; split I/O; portable SystemVerilog
+
+See `doc/coding-standard.md` (inherited from RD68021). Short version: the RTL must
+elaborate under iverilog, Verilator, yosys, Vivado, Quartus and Questa; yosys is the
+strictest; no `import`, no interfaces, no `initial`, no register initialisers; every
+three-state pin is `_i`/`_o`/`_oe`, every open-collector pin `_n_i`/`_n_o`
+(`doc/pinout.md`); bus pins come from flip-flops.
+
+### Clock domains
+
+`clk_cpu` (the 68030 CLK) and `nub_clk` (the NuBus `/CLK` pin: rising edge drives,
+falling edge samples). Nothing crosses except through `nc30_sync` or `nc30_hs`.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `rtl/` | the bridge, one module per file, prefix `nc30_` |
+| `sim/tb/` | testbenches, `*_tb.sv`, each prints `PASS` or `FAIL` |
+| `sim/models/` | bus-functional models: 68030 master, host RAM, NuBus cards, backplane |
+| `scripts/` | Vivado / Quartus / Questa wrappers and constraints |
+| `tools/` | `src_lint.py` (portability rules the free tools miss) |
+| `doc/` | `spec.md`, `design.md`, `pinout.md`, `coding-standard.md` |
+
+## Building and checking
+
+```sh
+make lint          # source rules + iverilog + Verilator + yosys
+make sim           # every testbench (TBS="x_tb" for one)
+make check         # the gate: lint + sim
+make synth         # Vivado OOC synthesis (xc7a100tcsg324-1)
+make impl          # Vivado OOC place and route
+make lint-quartus  # Quartus analysis and synthesis
+make lint-questa   # Questa vlog + vopt (no vsim licence on this machine)
+```
+
+Tools: iverilog 12, Verilator 5.032, yosys 0.52, Vivado 2025.2
+(`/opt/Xilinx/2025.2/Vivado/settings64.sh`), Quartus Lite (`/opt/Altera/quartus`),
+Questa FSE (`/opt/Altera/questa_fse`). No gtkwave: read VCDs as text.

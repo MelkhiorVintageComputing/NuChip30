@@ -1,0 +1,205 @@
+# SPDX-License-Identifier: CERN-OHL-S-2.0
+# Copyright 2026 Romain Dolbeau
+# Source location: https://github.com/MelkhiorVintageComputing/NuChip30
+
+# NuChip30 -- MC68030 to NuBus host bridge
+#
+# Adapted from RD68021's Makefile. The three always-available front-ends --
+# iverilog, Verilator, yosys -- are what `make lint` runs and what the RTL is
+# written against day to day. Vivado, Quartus and Questa each have their own
+# target and none of them is in `make check`.
+
+SHELL := /bin/bash
+
+TOP   ?= nc30_core
+BUILD ?= build
+
+VIVADO_SETTINGS ?= /opt/Xilinx/2025.2/Vivado/settings64.sh
+QUARTUS_ROOTDIR ?= /opt/Altera/quartus
+QUESTA_ROOTDIR  ?= /opt/Altera/questa_fse
+XPART           ?= xc7a100tcsg324-1
+AFAMILY         ?= "Cyclone V"
+APART           ?= 5CSEMA5F31C6
+export VIVADO_SETTINGS QUARTUS_ROOTDIR QUESTA_ROOTDIR
+
+# ---------------------------------------------------------------------------
+# The file list. Dependency-ordered, packages first: Vivado, Questa and iverilog
+# need a package read before its users.
+# ---------------------------------------------------------------------------
+PKGS := rtl/nc30_pkg.sv
+SRCS := rtl/nc30_rst_sync.sv \
+        rtl/nc30_sync.sv \
+        rtl/nc30_hs.sv \
+        rtl/nc30_lanes.sv \
+        rtl/nc30_nub_in.sv \
+        rtl/nc30_arbiter.sv \
+        rtl/nc30_timeout.sv \
+        rtl/nc30_nubus_master.sv \
+        rtl/nc30_nubus.sv \
+        rtl/nc30_cpu_slave.sv \
+        rtl/nc30_core.sv
+
+RTL := $(PKGS) $(SRCS)
+VLT := rtl/nc30.vlt
+
+IVFLAGS := -g2012 -Wall -Wno-timescale
+
+.PHONY: all help dirs lint lint-source lint-iverilog lint-verilator lint-yosys \
+        sim sweep print-rtl check synth impl lint-quartus quartus lint-questa clean
+
+all: lint
+
+help:
+	@echo "NuChip30 -- MC68030 to NuBus host bridge"
+	@echo
+	@echo "The gate:"
+	@echo "  make check        lint and sim, together"
+	@echo "  make lint         source rules, then iverilog, Verilator and yosys"
+	@echo "  make sim          the directed testbenches (iverilog); TBS=\"a_tb b_tb\" for some"
+	@echo "  make sweep        the CPU-side testbenches at every 68030 clock grade"
+	@echo
+	@echo "Vendor tools:"
+	@echo "  make synth        Vivado synthesis, out of context ($(XPART))"
+	@echo "  make impl         Vivado place and route, out of context"
+	@echo "  make lint-quartus Quartus analysis and synthesis ($(AFAMILY) $(APART))"
+	@echo "  make quartus      Quartus fit and timing"
+	@echo "  make lint-questa  Questa vlog + vopt"
+	@echo
+	@echo "  make clean        remove build/"
+
+dirs:
+	@mkdir -p $(BUILD)
+
+# ---------------------------------------------------------------------------
+# Lint -- the three that need no vendor installation
+# ---------------------------------------------------------------------------
+lint: lint-source lint-iverilog lint-verilator lint-yosys
+	@echo "PASS: lint"
+
+lint-source:
+	@python3 tools/src_lint.py $(SRCS)
+
+# Run each tool into a log and decide from its exit status, rather than piping it
+# through a filter (coding standard: a pipe throws the status away).
+#
+# iverilog prints a "sorry: ..." note for every unique case and every variable
+# part-select in an always_ block; they are notes, filtered from what is shown.
+NOTES := ': sorry: .*\(ignored\|all bits will be included\)\.$$'
+
+lint-iverilog: dirs
+	@iverilog $(IVFLAGS) -o $(BUILD)/$(TOP).vvp -s $(TOP) $(RTL) \
+	    > $(BUILD)/iverilog.log 2>&1 \
+	  || { grep -v $(NOTES) $(BUILD)/iverilog.log; exit 1; }
+	@echo "  iverilog: ok"
+
+lint-verilator: dirs
+	@verilator --lint-only -Wall --top-module $(TOP) $(VLT) $(RTL) \
+	    > $(BUILD)/verilator.log 2>&1 \
+	  || { grep -v '^- V e r i l a t i o n\|^- Verilator:' $(BUILD)/verilator.log; exit 1; }
+	@echo "  verilator: ok"
+
+# The full synth pass, so anything unsynthesisable is caught here. yosys returns 0
+# on a warning, and two of its warnings are defects: multiple conflicting drivers
+# and an inferred latch. Both are gates, not the exit code.
+lint-yosys: dirs
+	@yosys -p "read_verilog -sv $(RTL); synth -top $(TOP); \
+	    write_verilog $(BUILD)/$(TOP)_yosys.v" > $(BUILD)/yosys.log 2>&1 \
+	  || { tail -40 $(BUILD)/yosys.log; exit 1; }
+	@if grep -q 'multiple conflicting drivers\|Warning: Identifier .* is implicitly declared\|inferring latch\|Latch inferred' $(BUILD)/yosys.log; then \
+	    echo "FAIL: yosys"; \
+	    grep -n 'multiple conflicting drivers\|implicitly declared\|inferring latch\|Latch inferred' $(BUILD)/yosys.log | head -20; \
+	    exit 1; fi
+	@echo "  yosys: ok"
+
+# ---------------------------------------------------------------------------
+# Directed testbenches
+#
+# Each one runs to completion and prints PASS or FAIL. The loop fails on a FAIL
+# and ALSO on a missing PASS: a testbench that stopped early without saying so is
+# not a testbench that passed.
+# ---------------------------------------------------------------------------
+TBS ?= $(patsubst sim/tb/%.sv,%,$(wildcard sim/tb/*_tb.sv))
+MODELS := $(wildcard sim/models/*.sv)
+
+sim: dirs
+	@ok=1; for tb in $(TBS); do \
+	  iverilog $(IVFLAGS) -I sim/tb -I sim/models -o $(BUILD)/$$tb.vvp -s $$tb \
+	      $(RTL) $(MODELS) sim/tb/$$tb.sv > $(BUILD)/$$tb.build.log 2>&1 \
+	    || { echo "FAIL: $$tb did not elaborate"; \
+	         grep -v $(NOTES) $(BUILD)/$$tb.build.log; ok=0; continue; }; \
+	  vvp -n $(BUILD)/$$tb.vvp $(PLUSARGS) > $(BUILD)/$$tb.log 2>&1; \
+	  if grep -q '^FAIL' $(BUILD)/$$tb.log; then \
+	    echo "FAIL: $$tb"; grep -E '^  FAIL|^FAIL' $(BUILD)/$$tb.log | head -30; ok=0; \
+	  elif ! grep -q '^PASS' $(BUILD)/$$tb.log; then \
+	    echo "FAIL: $$tb reported no PASS"; tail -20 $(BUILD)/$$tb.log; ok=0; \
+	  else \
+	    echo "  $$(grep -E '^PASS' $(BUILD)/$$tb.log | head -1)"; \
+	  fi; \
+	done; test $$ok -eq 1
+
+check: lint sim
+	@echo "PASS: check"
+
+# The clock-domain crossing at every MC68030 speed grade (16, 20, 25, 33, 50 MHz)
+# and at two periods unrelated to the NuBus clock.
+SWEEP_PERIODS ?= 62.5 50 40 30 20 37.3 23.1
+SWEEP_TBS     ?= cpu2nubus_tb
+sweep: dirs
+	@$(MAKE) --no-print-directory sim TBS="$(SWEEP_TBS)" > /dev/null || true
+	@ok=1; for tb in $(SWEEP_TBS); do for p in $(SWEEP_PERIODS); do \
+	  vvp -n $(BUILD)/$$tb.vvp +cpu_period=$$p > $(BUILD)/$$tb.$$p.log 2>&1; \
+	  if grep -q '^PASS' $(BUILD)/$$tb.$$p.log && ! grep -q '^FAIL' $(BUILD)/$$tb.$$p.log; then \
+	    echo "  $$(grep '^PASS' $(BUILD)/$$tb.$$p.log)"; \
+	  else echo "FAIL: $$tb at $$p ns"; grep FAIL $(BUILD)/$$tb.$$p.log | head; ok=0; fi; \
+	done; done; test $$ok -eq 1
+
+# ---------------------------------------------------------------------------
+# Vendor tools
+# ---------------------------------------------------------------------------
+$(BUILD)/rtl.f: Makefile | dirs
+	@printf '%s\n' $(RTL) > $@
+
+synth: $(BUILD)/rtl.f
+	@set -o pipefail; scripts/vivado.sh -mode batch -nojournal -nolog \
+	    -source scripts/synth.tcl -tclargs $(BUILD) $(TOP) $(XPART) \
+	    > $(BUILD)/vivado_synth.log 2>&1 \
+	  || { grep -E 'ERROR|CRITICAL' $(BUILD)/vivado_synth.log | head -30; tail -20 $(BUILD)/vivado_synth.log; exit 1; }
+	@grep -E '^SYNTH:' $(BUILD)/vivado_synth.log
+	@if grep -q 'CRITICAL WARNING' $(BUILD)/vivado_synth.log; then \
+	    echo "FAIL: vivado critical warnings"; grep 'CRITICAL WARNING' $(BUILD)/vivado_synth.log | head; exit 1; fi
+	@echo "  vivado synth: ok"
+
+impl: $(BUILD)/rtl.f
+	@set -o pipefail; scripts/vivado.sh -mode batch -nojournal -nolog \
+	    -source scripts/impl.tcl -tclargs $(BUILD) $(TOP) $(XPART) \
+	    > $(BUILD)/vivado_impl.log 2>&1 \
+	  || { grep -E 'ERROR|CRITICAL|NC30:' $(BUILD)/vivado_impl.log | head -30; exit 1; }
+	@grep -E '^NC30:' $(BUILD)/vivado_impl.log
+
+# Quartus turns a package-scoped name in a port connection into an implicit net
+# and exits 0 (coding standard); grep for it.
+lint-quartus: $(BUILD)/rtl.f
+	@scripts/altera.sh quartus_sh -t scripts/quartus.tcl map $(BUILD) $(TOP) $(AFAMILY) $(APART) \
+	    > $(BUILD)/quartus_map.log 2>&1 \
+	  || { grep -E 'Error|QUARTUS' $(BUILD)/quartus_map.log | head -30; exit 1; }
+	@if grep -q 'Warning (10236)\|Implicit Net warning' $(BUILD)/quartus_map.log; then \
+	    echo "FAIL: quartus implicit net"; grep 'Warning (10236)' $(BUILD)/quartus_map.log | head; exit 1; fi
+	@echo "  quartus map: ok"
+
+quartus: $(BUILD)/rtl.f
+	@scripts/altera.sh quartus_sh -t scripts/quartus.tcl fit $(BUILD) $(TOP) $(AFAMILY) $(APART) \
+	    > $(BUILD)/quartus_fit.log 2>&1 \
+	  || { grep -E 'Error|QUARTUS' $(BUILD)/quartus_fit.log | head -30; exit 1; }
+	@echo "  quartus fit: ok"
+
+lint-questa: dirs
+	@scripts/questa.sh $(BUILD) $(TOP) $(RTL) > $(BUILD)/questa.log 2>&1 \
+	  || { cat $(BUILD)/questa.log; exit 1; }
+	@echo "  questa: ok"
+
+clean:
+	rm -rf $(BUILD)
+
+# The dependency-ordered file list, for ad-hoc runs: iverilog $$(make -s print-rtl) ...
+print-rtl:
+	@echo $(RTL)
