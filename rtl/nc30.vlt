@@ -1,0 +1,16 @@
+`verilator_config
+
+// SPDX-License-Identifier: CERN-OHL-S-2.0
+// Copyright 2026 Romain Dolbeau
+// Source location: https://github.com/MelkhiorVintageComputing/NuChip30
+
+// Waivers for NuChip30. Every one has a reason; see doc/coding-standard.md.
+//
+// Two file-format traps, both measured in RD68021: the line above must be the first
+// token in this file, and no comment here may start with the word that names this
+// tool. Globs are matched against the path as given on the command line, so
+// *rtl/foo.sv matches and */rtl/foo.sv does not.
+
+// nc30_pkg is a catalogue of protocol constants transcribed from the standards. No
+// single module uses all of them; an unused one is the normal case.
+lint_off -rule UNUSEDPARAM -file "*rtl/nc30_pkg.sv"

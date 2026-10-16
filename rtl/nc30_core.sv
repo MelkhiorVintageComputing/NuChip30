@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: CERN-OHL-S-2.0
+// Copyright 2026 Romain Dolbeau
+// Source location: https://github.com/MelkhiorVintageComputing/NuChip30
+
+// NuChip30 - MC68030 to NuBus host bridge
+//
+// The bridge core. Split pins throughout (doc/pinout.md):
+//   three-state pins  x_i / x_o plus an _oe, active high = the core drives;
+//   open-collector    x_n_i / x_n_o, where x_n_o == 0 pulls the line low and
+//                     x_n_o == 1 releases it -- the wrapper makes it 'z.
+//
+// Two clock domains: clk_cpu (the MC68030 CLK) and nub_clk (the NuBus /CLK pin,
+// rising edge = driving edge, falling edge = sampling edge).
+//
+// Phase 4: CPU -> NuBus. The processor-bus master (NuBus -> host) is not there yet.
+
+module nc30_core #(
+    parameter int TIMEOUT_CYCLES = 256
+) (
+    input  logic        rst_n,
+
+    // ---------------------------------------------------------------- MC68030
+    input  logic        clk_cpu,
+    input  logic [31:0] a_i,
+    output logic [31:0] a_o,
+    input  logic [2:0]  fc_i,
+    output logic [2:0]  fc_o,
+    input  logic [1:0]  siz_i,
+    output logic [1:0]  siz_o,
+    input  logic        rw_i,
+    output logic        rw_o,
+    input  logic        as_n_i,
+    output logic        as_n_o,
+    input  logic        ds_n_i,
+    output logic        ds_n_o,
+    output logic        mst_oe,        // A, FC, SIZ, R/W, AS, DS
+    input  logic [31:0] d_i,
+    output logic [31:0] d_o,
+    output logic        d_oe,
+    input  logic        rmc_n_i,
+    input  logic [1:0]  dsack_n_i,
+    output logic [1:0]  dsack_n_o,
+    output logic        ciin_n_o,
+    output logic        dsack_oe,      // DSACK1/0 and CIIN
+    input  logic        sterm_n_i,
+    input  logic        berr_n_i,
+    output logic        berr_n_o,      // open collector
+    input  logic        halt_n_i,
+    output logic        halt_n_o,      // open collector
+    output logic        br_n_o,        // open collector
+    input  logic        bg_n_i,
+    input  logic        bgack_n_i,
+    output logic        bgack_n_o,     // open collector
+
+    // ------------------------------------------------------------------ NuBus
+    input  logic        nub_clk,
+    input  logic        nub_reset_n_i,
+    input  logic [3:0]  nub_id_n_i,
+    input  logic [31:0] nub_ad_n_i,
+    output logic [31:0] nub_ad_n_o,
+    output logic        nub_ad_oe,
+    input  logic [1:0]  nub_tm_n_i,
+    output logic [1:0]  nub_tm_n_o,
+    output logic        nub_tm_oe,
+    input  logic        nub_start_n_i,
+    output logic        nub_start_n_o,
+    output logic        nub_start_oe,
+    input  logic        nub_ack_n_i,
+    output logic        nub_ack_n_o,
+    output logic        nub_ack_oe,
+    input  logic        nub_rqst_n_i,
+    output logic        nub_rqst_n_o,  // open collector
+    input  logic [3:0]  nub_arb_n_i,
+    output logic [3:0]  nub_arb_n_o    // open collector
+);
+
+  logic rst_cpu_n;
+  logic rst_nub_n;
+
+  nc30_rst_sync u_rst_cpu (.clk(clk_cpu), .rst_n(rst_n), .rst_n_sync(rst_cpu_n));
+  // NuBus /RESET resets the NuBus side as well (asynchronous assert, released in
+  // step with nub_clk).
+  logic rst_nub_in_n;
+  assign rst_nub_in_n = rst_n & nub_reset_n_i;
+  nc30_rst_sync u_rst_nub (.clk(nub_clk), .rst_n(rst_nub_in_n), .rst_n_sync(rst_nub_n));
+
+  // ------------------------------------------------------------- CPU side
+  // 68030 accesses to NuBus space: nc30_cpu_slave, then nc30_hs into the NuBus
+  // domain. The request bundle is held by the CPU side from req to done, the
+  // response by the NuBus side from mdone to the next request.
+  logic        creq, creq_unlock, creq_lock;
+  logic [31:0] creq_addr, creq_wdata;
+  logic [1:0]  creq_tm;
+  logic        cdone;
+
+  logic        mreq;
+  logic        mdone;
+  logic [1:0]  mrsp_status;
+  logic [31:0] mrsp_rdata;
+
+  logic [31:0] s_d_o;
+  logic        s_d_oe;
+  logic        s_berr_n;
+
+  nc30_cpu_slave u_cpu_slave (
+      .clk(clk_cpu), .rst_n(rst_cpu_n),
+      .a_i(a_i), .fc_i(fc_i), .siz_i(siz_i), .rw_i(rw_i), .as_n_i(as_n_i), .ds_n_i(ds_n_i),
+      .rmc_n_i(rmc_n_i), .d_i(d_i), .d_o(s_d_o), .d_oe(s_d_oe),
+      .dsack_n_o(dsack_n_o), .ciin_n_o(ciin_n_o), .dsack_oe(dsack_oe), .berr_n_o(s_berr_n),
+      .req(creq), .req_unlock(creq_unlock), .req_lock(creq_lock), .req_addr(creq_addr),
+      .req_tm(creq_tm), .req_wdata(creq_wdata),
+      .done(cdone), .rsp_status(mrsp_status), .rsp_rdata(mrsp_rdata));
+
+  nc30_hs u_hs_m (
+      .clk_a(clk_cpu), .rst_a_n(rst_cpu_n), .a_req(creq), .a_done(cdone),
+      .clk_b(nub_clk), .rst_b_n(rst_nub_n), .b_req(mreq), .b_done(mdone));
+
+  // ------------------------------------------------------------- NuBus side
+  nc30_nubus #(.TIMEOUT_CYCLES(TIMEOUT_CYCLES)) u_nubus (
+      .clk(nub_clk), .rst_n(rst_nub_n),
+      .id_n_i(nub_id_n_i),
+      .ad_n_i(nub_ad_n_i), .ad_n_o(nub_ad_n_o), .ad_oe(nub_ad_oe),
+      .tm_n_i(nub_tm_n_i), .tm_n_o(nub_tm_n_o), .tm_oe(nub_tm_oe),
+      .start_n_i(nub_start_n_i), .start_n_o(nub_start_n_o), .start_oe(nub_start_oe),
+      .ack_n_i(nub_ack_n_i), .ack_n_o(nub_ack_n_o), .ack_oe(nub_ack_oe),
+      .rqst_n_i(nub_rqst_n_i), .rqst_n_o(nub_rqst_n_o),
+      .arb_n_i(nub_arb_n_i), .arb_n_o(nub_arb_n_o),
+      .mreq(mreq), .mreq_unlock(creq_unlock), .mreq_lock(creq_lock),
+      .mreq_addr(creq_addr), .mreq_tm(creq_tm), .mreq_wdata(creq_wdata),
+      .mdone(mdone), .mrsp_status(mrsp_status), .mrsp_rdata(mrsp_rdata));
+
+  // The processor-bus master (phase 5) is not there yet.
+  assign a_o           = '0;
+  assign fc_o          = '0;
+  assign siz_o         = '0;
+  assign rw_o          = 1'b1;
+  assign as_n_o        = 1'b1;
+  assign ds_n_o        = 1'b1;
+  assign mst_oe        = 1'b0;
+  assign d_o           = s_d_o;
+  assign d_oe          = s_d_oe;
+  assign berr_n_o      = s_berr_n;
+  assign halt_n_o      = 1'b1;
+  assign br_n_o        = 1'b1;
+  assign bgack_n_o     = 1'b1;
+
+  logic unused_ok;
+  assign unused_ok = &{1'b1, dsack_n_i, sterm_n_i, berr_n_i, halt_n_i,
+                       bg_n_i, bgack_n_i};
+
+endmodule
