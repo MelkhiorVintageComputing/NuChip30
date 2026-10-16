@@ -68,8 +68,11 @@ falling edge samples). Nothing crosses except through `nc30_sync` or `nc30_hs`.
 make lint          # source rules + iverilog + Verilator + yosys
 make sim           # every testbench (TBS="x_tb" for one)
 make check         # the gate: lint + sim
-make synth         # Vivado OOC synthesis (xc7a100tcsg324-1)
-make impl          # Vivado OOC place and route
+make sweep         # end-to-end testbenches at every 68030 clock grade
+make stress        # random concurrent traffic, 8 seeds x 4 clocks
+make synth         # Vivado synthesis (xc7a100tcsg324-1); TOP=nc30_top_fpga for the padded top
+make impl          # Vivado OOC place and route of nc30_core
+                   # GENERICS="USE_CLKGEN=1" passes generics to both
 make lint-quartus  # Quartus analysis and synthesis
 make lint-questa   # Questa vlog + vopt (no vsim licence on this machine)
 ```

@@ -13,6 +13,8 @@ SHELL := /bin/bash
 
 TOP   ?= nc30_core
 BUILD ?= build
+# Vivado generics for synth/impl, NAME=VALUE separated by spaces (USE_CLKGEN=1).
+GENERICS ?=
 
 VIVADO_SETTINGS ?= /opt/Xilinx/2025.2/Vivado/settings64.sh
 QUARTUS_ROOTDIR ?= /opt/Altera/quartus
@@ -39,7 +41,9 @@ SRCS := rtl/nc30_rst_sync.sv \
         rtl/nc30_nubus.sv \
         rtl/nc30_cpu_slave.sv \
         rtl/nc30_cpu_master.sv \
-        rtl/nc30_core.sv
+        rtl/nc30_core.sv \
+        rtl/nc30_clkgen.sv \
+        rtl/nc30_top_fpga.sv
 
 RTL := $(PKGS) $(SRCS)
 VLT := rtl/nc30.vlt
@@ -47,7 +51,7 @@ VLT := rtl/nc30.vlt
 IVFLAGS := -g2012 -Wall -Wno-timescale
 
 .PHONY: all help dirs lint lint-source lint-iverilog lint-verilator lint-yosys \
-        sim sweep print-rtl check synth impl lint-quartus quartus lint-questa clean
+        sim sweep stress print-rtl check synth impl lint-quartus quartus lint-questa clean
 
 all: lint
 
@@ -59,6 +63,7 @@ help:
 	@echo "  make lint         source rules, then iverilog, Verilator and yosys"
 	@echo "  make sim          the directed testbenches (iverilog); TBS=\"a_tb b_tb\" for some"
 	@echo "  make sweep        the CPU-side testbenches at every 68030 clock grade"
+	@echo "  make stress       random concurrent traffic, several seeds and clocks"
 	@echo
 	@echo "Vendor tools:"
 	@echo "  make synth        Vivado synthesis, out of context ($(XPART))"
@@ -88,29 +93,37 @@ lint-source:
 # part-select in an always_ block; they are notes, filtered from what is shown.
 NOTES := ': sorry: .*\(ignored\|all bits will be included\)\.$$'
 
+# Both the core and the FPGA top (with its pads and the clock generator) are
+# elaborated; LINT_TOPS lists them.
+LINT_TOPS ?= nc30_core nc30_top_fpga
+
 lint-iverilog: dirs
-	@iverilog $(IVFLAGS) -o $(BUILD)/$(TOP).vvp -s $(TOP) $(RTL) \
-	    > $(BUILD)/iverilog.log 2>&1 \
-	  || { grep -v $(NOTES) $(BUILD)/iverilog.log; exit 1; }
+	@for t in $(LINT_TOPS); do \
+	  iverilog $(IVFLAGS) -o $(BUILD)/$$t.vvp -s $$t $(RTL) > $(BUILD)/iverilog.$$t.log 2>&1 \
+	    || { grep -v $(NOTES) $(BUILD)/iverilog.$$t.log; exit 1; }; \
+	done
 	@echo "  iverilog: ok"
 
 lint-verilator: dirs
-	@verilator --lint-only -Wall --top-module $(TOP) $(VLT) $(RTL) \
-	    > $(BUILD)/verilator.log 2>&1 \
-	  || { grep -v '^- V e r i l a t i o n\|^- Verilator:' $(BUILD)/verilator.log; exit 1; }
+	@for t in $(LINT_TOPS); do \
+	  verilator --lint-only -Wall --top-module $$t $(VLT) $(RTL) > $(BUILD)/verilator.$$t.log 2>&1 \
+	    || { grep -v '^- V e r i l a t i o n\|^- Verilator:' $(BUILD)/verilator.$$t.log; exit 1; }; \
+	done
 	@echo "  verilator: ok"
 
 # The full synth pass, so anything unsynthesisable is caught here. yosys returns 0
 # on a warning, and two of its warnings are defects: multiple conflicting drivers
 # and an inferred latch. Both are gates, not the exit code.
 lint-yosys: dirs
-	@yosys -p "read_verilog -sv $(RTL); synth -top $(TOP); \
-	    write_verilog $(BUILD)/$(TOP)_yosys.v" > $(BUILD)/yosys.log 2>&1 \
-	  || { tail -40 $(BUILD)/yosys.log; exit 1; }
-	@if grep -q 'multiple conflicting drivers\|Warning: Identifier .* is implicitly declared\|inferring latch\|Latch inferred' $(BUILD)/yosys.log; then \
-	    echo "FAIL: yosys"; \
-	    grep -n 'multiple conflicting drivers\|implicitly declared\|inferring latch\|Latch inferred' $(BUILD)/yosys.log | head -20; \
-	    exit 1; fi
+	@for t in $(LINT_TOPS); do \
+	  yosys -p "read_verilog -sv $(RTL); synth -top $$t; \
+	      write_verilog $(BUILD)/$${t}_yosys.v" > $(BUILD)/yosys.$$t.log 2>&1 \
+	    || { tail -40 $(BUILD)/yosys.$$t.log; exit 1; }; \
+	  if grep -q 'multiple conflicting drivers\|Warning: Identifier .* is implicitly declared\|inferring latch\|Latch inferred' $(BUILD)/yosys.$$t.log; then \
+	    echo "FAIL: yosys $$t"; \
+	    grep -n 'multiple conflicting drivers\|implicitly declared\|inferring latch\|Latch inferred' $(BUILD)/yosys.$$t.log | head -20; \
+	    exit 1; fi; \
+	done
 	@echo "  yosys: ok"
 
 # ---------------------------------------------------------------------------
@@ -142,6 +155,18 @@ sim: dirs
 check: lint sim
 	@echo "PASS: check"
 
+# Random concurrent traffic: stress_tb over seeds and CPU clock periods.
+STRESS_SEEDS   ?= 1 2 3 4 5 6 7 8
+STRESS_PERIODS ?= 62.5 40 33.3 20
+stress: dirs
+	@$(MAKE) --no-print-directory sim TBS=stress_tb > /dev/null || true
+	@ok=1; for s in $(STRESS_SEEDS); do for p in $(STRESS_PERIODS); do \
+	  vvp -n $(BUILD)/stress_tb.vvp +seed=$$s +cpu_period=$$p > $(BUILD)/stress.$$s.$$p.log 2>&1; \
+	  if grep -q '^PASS' $(BUILD)/stress.$$s.$$p.log && ! grep -q '^FAIL' $(BUILD)/stress.$$s.$$p.log; then \
+	    echo "  $$(grep '^PASS' $(BUILD)/stress.$$s.$$p.log)"; \
+	  else echo "FAIL: stress_tb seed $$s at $$p ns"; grep FAIL $(BUILD)/stress.$$s.$$p.log | head; ok=0; fi; \
+	done; done; test $$ok -eq 1
+
 # The clock-domain crossing at every MC68030 speed grade (16, 20, 25, 33, 50 MHz)
 # and at two periods unrelated to the NuBus clock.
 SWEEP_PERIODS ?= 62.5 50 40 30 20 37.3 23.1
@@ -163,7 +188,7 @@ $(BUILD)/rtl.f: Makefile | dirs
 
 synth: $(BUILD)/rtl.f
 	@set -o pipefail; scripts/vivado.sh -mode batch -nojournal -nolog \
-	    -source scripts/synth.tcl -tclargs $(BUILD) $(TOP) $(XPART) \
+	    -source scripts/synth.tcl -tclargs $(BUILD) $(TOP) $(XPART) $(GENERICS) \
 	    > $(BUILD)/vivado_synth.log 2>&1 \
 	  || { grep -E 'ERROR|CRITICAL' $(BUILD)/vivado_synth.log | head -30; tail -20 $(BUILD)/vivado_synth.log; exit 1; }
 	@grep -E '^SYNTH:' $(BUILD)/vivado_synth.log
@@ -173,7 +198,7 @@ synth: $(BUILD)/rtl.f
 
 impl: $(BUILD)/rtl.f
 	@set -o pipefail; scripts/vivado.sh -mode batch -nojournal -nolog \
-	    -source scripts/impl.tcl -tclargs $(BUILD) $(TOP) $(XPART) \
+	    -source scripts/impl.tcl -tclargs $(BUILD) $(TOP) $(XPART) $(GENERICS) \
 	    > $(BUILD)/vivado_impl.log 2>&1 \
 	  || { grep -E 'ERROR|CRITICAL|NC30:' $(BUILD)/vivado_impl.log | head -30; exit 1; }
 	@grep -E '^NC30:' $(BUILD)/vivado_impl.log

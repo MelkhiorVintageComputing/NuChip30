@@ -61,6 +61,15 @@ the constraints (phase 7).
   edge after the termination, as the 68030 does, so DSACK and STERM slaves both work.
   It smears write data like a 68030 (UM table 7-5) and does dynamic bus sizing.
 
+## FPGA top level
+
+`nc30_top_fpga` joins the split pins into pads (`oe ? o : 'z`, open collector
+`o_n ? 'z : 0`), exports `nub_ad_dir` / `cpu_d_dir` for the external 5 V transceivers,
+and with `USE_CLKGEN = 1` instantiates `nc30_clkgen` to be the backplane's `/CLK` and
+`/RESET` source from a 40 MHz clock (the core then runs from the generated clock; the
+constraints declare it as a generated clock). Pin locations and I/O delays wait for a
+board.
+
 ## Decisions
 
 ### Nonaligned accesses — doc/spec.md §6.2
@@ -130,8 +139,10 @@ never lands on a later cycle (`cpu2nubus_tb` test 10).
 | `lanes_tb` | every (SIZ, A1:A0, R/W); every operand at every offset through a 68030 sizing model and a NuBus lane memory; DCDMF p93–94 examples |
 | `nubus_master_tb` | the NuBus side alone on a backplane with card masters and slaves: transfers, status codes, parking, timeout (own and others'), contest order, fairness, locked tenure |
 | `cpu2nubus_tb` | 68030 BFM → bridge → NuBus: all sizes and offsets, DCDMF examples on both buses, decode, BERR cases, CIIN, TAS/CAS locking, abandoned cycles |
-| `nubus2cpu_tb` | cards → host memory: all sizes, 32/16/8-bit and STERM ports, ROM alias, BERR, retry, block, deadlock (retry and fallback), card resource lock |
+| `nubus2cpu_tb` | cards → host memory: all sizes, 32/16/8-bit and STERM ports, ROM alias, BERR, retry, block, deadlock (retry, late re-run, locked tenure, RMC fallback), card resource lock |
+| `stress_tb` | the CPU and two card masters at once, random sizes/offsets/targets, TAS and card locked RMW, against shadow memories; final memory sweep |
+| `clkgen_tb` | `/CLK` period and 75/25 shape, power-on and stretched `/RESET` |
 
 `make sweep` runs the two end-to-end testbenches at 16, 20, 25, 33 and 50 MHz and two
-unrelated periods. Each behaviour above was mutation-checked: removing it makes a
+unrelated periods; `make stress` runs `stress_tb` over 8 seeds × 4 clock periods. Each behaviour above was mutation-checked: removing it makes a
 testbench fail.

@@ -9,6 +9,10 @@
 set build  [lindex $argv 0]
 set top    [lindex $argv 1]
 set part   [lindex $argv 2]
+# Optional: NAME=VALUE generics, e.g. USE_CLKGEN=1 (make GENERICS=...).
+set gens   [lrange $argv 3 end]
+set genargs {}
+foreach g $gens { lappend genargs -generic $g }
 
 puts "NC30: implementing $top for $part"
 
@@ -23,9 +27,15 @@ foreach f $rtl {
         read_verilog -sv $f
     }
 }
-read_xdc scripts/nc30.xdc
+# A top with its own constraints file uses it; otherwise the core's.
+if {[file exists scripts/${top}.xdc]} {
+    read_xdc scripts/${top}.xdc
+} else {
+    read_xdc scripts/nc30.xdc
+}
 
-synth_design -top $top -part $part -mode out_of_context -flatten_hierarchy none
+synth_design -top $top -part $part -mode out_of_context -flatten_hierarchy none {*}$genargs
+if {[file exists scripts/${top}.tcl]} { source scripts/${top}.tcl }
 opt_design
 place_design
 phys_opt_design

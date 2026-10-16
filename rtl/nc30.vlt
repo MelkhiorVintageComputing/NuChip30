@@ -14,3 +14,10 @@
 // nc30_pkg is a catalogue of protocol constants transcribed from the standards. No
 // single module uses all of them; an unused one is the normal case.
 lint_off -rule UNUSEDPARAM -file "*rtl/nc30_pkg.sv"
+
+// The NuBus arbitration lines are a combinational loop through the bus by
+// definition (IEEE 3.1.6.4.3): each contender's ARB drive depends on the ARB lines
+// it sees. nc30_arbiter implements that equation; once the split pins are joined
+// into a pad in nc30_top_fpga the loop closes through the pad, as it does on a
+// real backplane, and settles within the two-clock contest.
+lint_off -rule UNOPTFLAT -file "*rtl/nc30_top_fpga.sv" -match "*nub_arb_n*"

@@ -63,6 +63,11 @@ module nubus2cpu_tb;
     return {ram.m.mem[(a + 3) % 4096], ram.m.mem[(a + 2) % 4096], ram.m.mem[(a + 1) % 4096], ram.m.mem[a % 4096]};
   endfunction
 
+  // A third processor-bus master that can hold BGACK (single-wire arbitration,
+  // UM 7.7.4), to keep the CPU off its bus for a while.
+  logic extra_bgack = 1'b0;
+  assign cpu_bgack_n = extra_bgack ? 1'b0 : 1'bz;
+
   // BGACK held from the first locked access to the attention-null.
   bit      bgack_seen_low = 0;
   int      bgack_rises = 0;
@@ -210,7 +215,32 @@ module nubus2cpu_tb;
         while (st == nc30_pkg::ST_TRYAGAIN) u_mD.xfer(32'h0000_0154, RD_WORD, 32'h0, rd, st, 0);
       end
     join
+    // --- 7d. after a retry the CPU may run its cycle again only much later --
+    //     here another processor-bus master takes the bus as the bridge lets it
+    //     go -- and the NuBus answer arrives first. The slave must keep it.
     u_s9.waits = 0;
+    k  = u_cpu.retries;
+    c0 = u_s9.count;
+    fork
+      begin
+        v = 32'h5A5A_A5A5;
+        u_cpu.access(32'hF900_0010, 4, 0, v, res);
+        check(res == R_OK, "CPU's write retried and run again late");
+      end
+      begin
+        u_mD.xfer(32'h0000_0160, WR_WORD, 32'h1111_1111, rd, st, 0);
+        check(st == nc30_pkg::ST_COMPLETE, "card's write during it");
+      end
+      begin
+        @(negedge cpu_bgack_n);
+        extra_bgack = 1'b1;
+        #6000;
+        extra_bgack = 1'b0;
+      end
+    join
+    repeat (10) @(posedge nub_clk);
+    check(u_cpu.retries == k + 1 && u_s9.count == c0 + 1,
+          $sformatf("late re-run: %0d retries, %0d NuBus writes", u_cpu.retries - k, u_s9.count - c0));
 
     // --- 8. a resource-locked read-modify-write from the card: the processor
     //     bus stays with the bridge from the first access to the attention-null

@@ -245,6 +245,11 @@ state machine looks at it (IEEE §3.1.8.1). The falling-to-rising budget is 25 n
 | yosys | a variable **declared inside an `always_ff`** and assigned with `=` reads like a temporary and is not one: yosys gives it storage, and the flip-flops it makes have no reset because nothing in the reset branch mentions them | declare it outside and drive it with a continuous assignment. Measured here on a four-bit register select inside MOVEM's destination arm: `make lint` passed and `make audit` reported four flip-flops initialising outside reset |
 | Quartus, Vivado, Questa | a signal **used before it is declared** inside a module. iverilog, Verilator and yosys all accept it; Quartus creates an implicit net and builds a netlist that does not match the source, Vivado's `[Synth 8-6901]` says so, and Questa refuses with `Undefined variable` | declare every signal above its first use. Measured here on six signals the datapath's source multiplexers read from units written further down the file: three front-ends green, three refusing |
 
+| Quartus | a generate `if` or `for` written without `generate`/`endgenerate` at module level is `Error (10170): ... near text "if"; expecting "endmodule"`. The other five accept it (SystemVerilog makes the keywords optional) *(measured in NuChip30)* | always write `generate` ... `endgenerate` around module-level generate constructs |
+| Quartus | `for (genvar k = 0; ...)`, the genvar declared in the loop header, is `Error (10170): ... near text "genvar"` *(measured in NuChip30)* | declare `genvar k;` before the `generate` |
+| Vivado | synthesising a top level that has real three-state pads out of context turns every three-state cell into logic, `CRITICAL WARNING: [Synth 8-5799] Converted tricell instance ... to logic` *(measured in NuChip30)* | synthesise a top with pads in context; `scripts/synth.tcl` does for `*top_fpga*` |
+| iverilog | `$isunknown` of a concatenation was seen to return 1 for operands that were all known when printed in the same statement *(measured in NuChip30)* | test `^{...} === 1'bx`, or one signal at a time |
+
 Two of these are checked by `tools/src_lint.py`, which is part of `make lint`:
 a signal used above its declaration, and a package-scoped name (or the `` `UF ``
 macro) in a port connection. Both were in this table and both came back anyway
