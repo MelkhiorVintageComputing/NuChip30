@@ -104,14 +104,16 @@ module nc30_core #(
   logic [31:0] s_d_o;
   logic        s_d_oe;
   logic        s_berr_n;
-  logic        cpu_wait;
+  logic        cpu_wait, cpu_retry_ok, retry_req, bus_owned;
+  logic        s_halt_n;
 
   nc30_cpu_slave u_cpu_slave (
       .clk(clk_cpu), .rst_n(rst_cpu_n),
       .a_i(a_i), .fc_i(fc_i), .siz_i(siz_i), .rw_i(rw_i), .as_n_i(as_n_i), .ds_n_i(ds_n_i),
       .rmc_n_i(rmc_n_i), .d_i(d_i), .d_o(s_d_o), .d_oe(s_d_oe),
       .dsack_n_o(dsack_n_o), .ciin_n_o(ciin_n_o), .dsack_oe(dsack_oe), .berr_n_o(s_berr_n),
-      .waiting(cpu_wait), .req(creq), .req_unlock(creq_unlock), .req_lock(creq_lock), .req_addr(creq_addr),
+      .waiting(cpu_wait), .retry_ok(cpu_retry_ok), .retry_req(retry_req),
+      .halt_release(bus_owned), .halt_n_o(s_halt_n), .req(creq), .req_unlock(creq_unlock), .req_lock(creq_lock), .req_addr(creq_addr),
       .req_tm(creq_tm), .req_wdata(creq_wdata),
       .done(cdone), .rsp_status(mrsp_status), .rsp_rdata(mrsp_rdata));
 
@@ -138,7 +140,8 @@ module nc30_core #(
       .mst_oe(mst_oe), .as_n_i(as_n_i), .d_i(d_i), .d_o(m_d_o), .d_oe(m_d_oe),
       .dsack_n_i(dsack_n_i), .sterm_n_i(sterm_n_i), .berr_n_i(berr_n_i), .halt_n_i(halt_n_i),
       .br_n_o(br_n_o), .bg_n_i(bg_n_i), .bgack_n_i(bgack_n_i), .bgack_n_o(bgack_n_o),
-      .cpu_wait(cpu_wait),
+      .cpu_wait(cpu_wait), .cpu_retry_ok(cpu_retry_ok), .retry_req(retry_req),
+      .bus_owned(bus_owned),
       .req(sreq_c), .req_release(sreq_release), .req_lock(sreq_lock), .req_addr(sreq_addr),
       .req_size(sreq_size), .req_rw(sreq_rw), .req_wdata(sreq_wdata),
       .done(sdone_c), .rsp_status(srsp_status), .rsp_rdata(srsp_rdata));
@@ -171,7 +174,7 @@ module nc30_core #(
   assign d_o           = m_d_oe ? m_d_o : s_d_o;
   assign d_oe          = m_d_oe | s_d_oe;
   assign berr_n_o      = s_berr_n;
-  assign halt_n_o      = 1'b1;
+  assign halt_n_o      = s_halt_n;
 
   logic unused_ok;
   assign unused_ok = &{1'b1};

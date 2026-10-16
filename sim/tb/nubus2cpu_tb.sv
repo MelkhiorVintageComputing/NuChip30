@@ -140,8 +140,11 @@ module nubus2cpu_tb;
     check(st == nc30_pkg::ST_COMPLETE && ram.m.cycles == c0, "block transfer: complete, nothing done");
 
     // --- 7. the CPU is in a NuBus cycle while the card wants host memory: the
-    //     card is told to try again later; both then complete (doc/spec.md 7).
+    //     CPU's cycle is retried (relinquish and retry, UM 7.5.2), the card's
+    //     access completes at once, and the CPU's NuBus write happens once.
     u_s9.waits = 40;
+    k  = u_cpu.retries;
+    c0 = u_s9.count;
     fork
       begin
         v = 32'h0BAD_F00D;
@@ -153,12 +156,58 @@ module nubus2cpu_tb;
         // higher ID, owns NuBus while the bridge's request is still crossing.
         t0 = $realtime;
         u_mD.xfer(32'h0000_0120, WR_WORD, 32'h2468_ACE0, rd, st, 0);
-        check(st == nc30_pkg::ST_TRYAGAIN, $sformatf("card during a CPU NuBus cycle: status %b", st));
-        // at once, by the deadlock rule -- not 200 cycles later by the give-up
-        check($realtime - t0 < 3_000.0, $sformatf("try-again-later after %0.0f ns", $realtime - t0));
-        u_mD.xfer(32'h0000_0120, WR_WORD, 32'h2468_ACE0, rd, st, 0);
-        while (st == nc30_pkg::ST_TRYAGAIN) u_mD.xfer(32'h0000_0120, WR_WORD, 32'h2468_ACE0, rd, st, 0);
-        check(st == nc30_pkg::ST_COMPLETE && host_word(32'h120) == 32'h2468_ACE0, "card's retried write");
+        check(st == nc30_pkg::ST_COMPLETE && host_word(32'h120) == 32'h2468_ACE0,
+              $sformatf("card during a CPU NuBus cycle: status %b", st));
+        check($realtime - t0 < 3_000.0, $sformatf("card answered after %0.0f ns", $realtime - t0));
+      end
+    join
+    repeat (10) @(posedge nub_clk);
+    check(u_cpu.retries == k + 1, $sformatf("CPU retried %0d times", u_cpu.retries - k));
+    check(u_s9.count == c0 + 1, $sformatf("slot 9 written %0d times", u_s9.count - c0));
+    check({u_s9.mem[0][3], u_s9.mem[0][2], u_s9.mem[0][1], u_s9.mem[0][0]} == 32'h0DF0_AD0B,
+          "the CPU's write landed (byte-swapped on NuBus)");
+
+    // --- 7b. the same with the card in a resource-locked tenure: it keeps NuBus
+    //     locked across two host accesses while the CPU waits for NuBus. Only a
+    //     retry of the CPU can resolve it.
+    k  = u_cpu.retries;
+    fork
+      begin
+        u_mD.attn(nc30_pkg::ATT_LOCK, 1);
+        u_mD.xfer(32'h0000_0140, RD_WORD, 32'h0, rd, st, 1);
+        check(st == nc30_pkg::ST_COMPLETE, $sformatf("locked tenure, first access: %b", st));
+        repeat (20) @(posedge nub_clk);
+        u_mD.xfer(32'h0000_0140, WR_WORD, 32'h0000_0001, rd, st, 1);
+        check(st == nc30_pkg::ST_COMPLETE, $sformatf("locked tenure, second access: %b", st));
+        u_mD.attn(nc30_pkg::ATT_NULL, 0);
+      end
+      begin
+        repeat (4) @(posedge nub_clk);
+        got = '0;
+        u_cpu.access(32'hF900_0004, 4, 1, got, res);
+        check(res == R_OK, "CPU's NuBus read waits out the card's locked tenure");
+      end
+    join
+    check(u_cpu.retries > k, "the CPU was retried during the card's locked tenure");
+
+    check(!u_dut.u_nubus.u_slave.outstanding, "no request left over before 7c");
+
+    // --- 7c. retry is not allowed past the first cycle of an RMC sequence: the
+    //     card is told to try again later instead.
+    fork
+      begin
+        u_cpu.rmw_begin();
+        got = '0;
+        u_cpu.access(32'h0000_0150, 1, 1, got, res);          // first cycle: host RAM
+        u_cpu.access(32'hF900_0008, 4, 1, got, res);          // then NuBus
+        u_cpu.rmw_end();
+        check(res == R_OK, "CPU's RMC sequence completes");
+      end
+      begin
+        @(posedge u_cpu.rmc_locked);
+        u_mD.xfer(32'h0000_0154, RD_WORD, 32'h0, rd, st, 0);
+        check(st == nc30_pkg::ST_TRYAGAIN, $sformatf("card during a later RMC cycle: %b", st));
+        while (st == nc30_pkg::ST_TRYAGAIN) u_mD.xfer(32'h0000_0154, RD_WORD, 32'h0, rd, st, 0);
       end
     join
     u_s9.waits = 0;
@@ -187,7 +236,11 @@ module nubus2cpu_tb;
     check(bgack_rises - c0 == 1, $sformatf("BGACK released %0d times over the locked tenure", bgack_rises - c0));
     check(ram.m.mem[12'h130] == 8'h81, "locked write landed");
 
+    // Nothing left in flight, the processor bus given back.
     repeat (10) @(posedge nub_clk);
+    check(!u_dut.u_nubus.u_slave.outstanding && !u_dut.u_nubus.u_master.pending &&
+          !u_dut.u_cpu_master.own && cpu_bgack_n === 1'b1 && cpu_halt_n === 1'b1,
+          "bridge idle at the end");
     if (errors == 0 && bp_errors == 0 && cpu_errors == 0)
       $display("PASS nubus2cpu_tb: %0d checks, %0d NuBus transactions, CPU clock %0.1f ns",
                checks, bp_starts, cpu_period);

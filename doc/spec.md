@@ -347,7 +347,7 @@ these rules and against the DCDMF examples.
 
 | Question | State |
 |---|---|
-| CPU-waiting-for-NuBus vs card-waiting-for-processor-bus deadlock | Not documented by Apple. Options: try-again-later to the card, or 68030 relinquish-and-retry (UM §7.5.2). To be settled in phase 6; doc/design.md will record it. |
+| CPU-waiting-for-NuBus vs card-waiting-for-processor-bus deadlock | Not documented by Apple. **Decision:** 68030 relinquish-and-retry (UM §7.5.2), try-again-later to the card only where retry is not allowed. doc/design.md "Decisions". |
 | DSACK coding per misaligned case | Decision in §6.2, from the two DCDMF examples. |
 | 24-bit mode `$sxxxxx` → `$Fs0xxxxx` translation (DCDMF ch.7) | Out of scope: on the IIci it is done before the bridge sees the address. |
 | Bus timer (`/BERR` after 44 µs of AS, DCDMF p352, p355) | Main logic board function, not the bridge's. The NuBus timeout (25.6 µs) is shorter. |

@@ -26,9 +26,12 @@
 //
 // Deadlock (doc/spec.md 7): if the CPU is held in a cycle waiting for NuBus
 // (cpu_wait) the processor bus will not come before the NuBus transaction that
-// asked for it is over. The request is then answered try-again-later at once,
-// and BR is withdrawn if it was asserted (UM 7.7.1: "If no acknowledge is received
-// while the BR is active, the processor remains bus master once BR is negated").
+// asked for it is over. If that cycle may be retried (cpu_retry_ok) the CPU is
+// made to relinquish and retry -- BR together with BERR+HALT (UM 7.5.2, 7.7.4),
+// the BERR+HALT from nc30_cpu_slave on retry_req. Otherwise (an RMC sequence past
+// its first cycle) the request is answered try-again-later at once, and BR is
+// withdrawn if it was asserted (UM 7.7.1: "If no acknowledge is received while
+// the BR is active, the processor remains bus master once BR is negated").
 //
 // Lock (DCDMF p104): a request with lock set keeps the bus afterwards, until a
 // release request.
@@ -60,6 +63,9 @@ module nc30_cpu_master #(
     output logic        bgack_n_o,    // open collector
 
     input  logic        cpu_wait,     // the CPU is held in a cycle waiting for NuBus
+    input  logic        cpu_retry_ok, // ... and that cycle may be retried
+    output logic        retry_req,    // ask nc30_cpu_slave for BERR+HALT on it
+    output logic        bus_owned,    // BGACK is ours
 
     // from nc30_nubus_slave, through nc30_hs
     input  logic        req,
@@ -205,15 +211,13 @@ module nc30_cpu_master #(
           rem_nxt   = req_size;
           lanes_nxt = '0;
           if (req_release) begin
+            done_nxt   = 1'b1;
+            status_nxt = nc30_pkg::ST_COMPLETE;
             if (own) st_nxt = M_REL;
-            else begin
-              done_nxt   = 1'b1;
-              status_nxt = nc30_pkg::ST_COMPLETE;
-            end
           end else if (own) begin
             st_nxt = M_S0;
-          end else if (cpu_wait) begin
-            done_nxt   = 1'b1;                     // deadlock rule
+          end else if (cpu_wait && !cpu_retry_ok) begin
+            done_nxt   = 1'b1;                     // deadlock rule, no retry allowed
             status_nxt = nc30_pkg::ST_TRYAGAIN;
           end else begin
             br_nxt = 1'b0;
@@ -223,7 +227,7 @@ module nc30_cpu_master #(
       end
 
       M_BR: begin
-        if (cpu_wait) begin
+        if (cpu_wait && !cpu_retry_ok) begin
           br_nxt     = 1'b1;                       // withdraw (UM 7.7.1)
           done_nxt   = 1'b1;
           status_nxt = nc30_pkg::ST_TRYAGAIN;
@@ -380,5 +384,8 @@ module nc30_cpu_master #(
   end
 
   assign rsp_rdata = lanes;
+  assign bus_owned = own;
+  // While contending, any CPU cycle held waiting for NuBus is retried.
+  assign retry_req = (st == M_BR) & cpu_wait & cpu_retry_ok;
 
 endmodule

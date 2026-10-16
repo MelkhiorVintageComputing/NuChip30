@@ -163,14 +163,19 @@ module nc30_nubus_slave #(
       N_IDLE: begin
         if (start_cyc && hit) begin
           cyc_nxt = 8'd2;                          // the next cycle is cycle 2
+          // A read's ack cycle drives every AD line, whatever the status (IEEE
+          // 3.1.3.4.1: the slave "shall ensure that AD(31...0)* lines not
+          // indicated by the transfer mode are determinate").
           if (is_block) begin
-            st_nxt  = N_ACK;                       // IEEE 3.1.4.3
-            tm_nxt  = nc30_pkg::ST_COMPLETE;
-            ack_nxt = 1'b1;
+            st_nxt    = N_ACK;                     // IEEE 3.1.4.3
+            tm_nxt    = nc30_pkg::ST_COMPLETE;
+            ack_nxt   = 1'b1;
+            ad_oe_nxt = ~s_tm[1];
           end else if (outstanding || rel_pending) begin
-            st_nxt  = N_ACK;                       // still busy with an old one
-            tm_nxt  = nc30_pkg::ST_TRYAGAIN;
-            ack_nxt = 1'b1;
+            st_nxt    = N_ACK;                     // still busy with an old one
+            tm_nxt    = nc30_pkg::ST_TRYAGAIN;
+            ack_nxt   = 1'b1;
+            ad_oe_nxt = ~s_tm[1];
           end else begin
             latch = 1'b1;
             if (s_tm[1] == nc30_pkg::TM1_WRITE) begin
@@ -207,17 +212,16 @@ module nc30_nubus_slave #(
 
       N_WAIT: begin
         if (done && !abandoned) begin
-          st_nxt  = N_ACK;
-          tm_nxt  = rsp_status;
-          ack_nxt = 1'b1;
-          if (rw_q) begin
-            ad_nxt    = rsp_rdata;
-            ad_oe_nxt = 1'b1;
-          end
+          st_nxt    = N_ACK;
+          tm_nxt    = rsp_status;
+          ack_nxt   = 1'b1;
+          ad_nxt    = rsp_rdata;
+          ad_oe_nxt = rw_q;
         end else if (cyc == LAST) begin
           st_nxt    = N_ACK;                       // 255-cycle rule: give up
           tm_nxt    = nc30_pkg::ST_TRYAGAIN;
           ack_nxt   = 1'b1;
+          ad_oe_nxt = rw_q;
           aband_nxt = 1'b1;
         end
       end

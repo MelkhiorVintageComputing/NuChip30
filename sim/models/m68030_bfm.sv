@@ -85,6 +85,7 @@ module m68030_bfm (
   logic [2:0] fc_data = 3'b101;      // supervisor data, the default space
   int         watchdog = 1000;       // clocks without a termination before giving up
   bit         rmc_flag = 0;
+  bit         rmc_locked = 0;        // a cycle of the RMC sequence has completed
   bit         in_cycle = 0;
   int         cycles = 0;
   int         retries = 0;
@@ -105,13 +106,13 @@ module m68030_bfm (
     a1 <= (bgack_n === 1'b0); a2 <= a1;
     case (arb)
       0: if (a2)                    begin arb <= 4; t <= 1; end
-         else if (r2 && !rmc_flag)  begin arb <= 1; g <= 1; t <= 1; grants++; end
+         else if (r2 && !rmc_locked) begin arb <= 1; g <= 1; t <= 1; grants++; end
       1: arb <= 2;
       2: if (a2 || !r2)             begin arb <= 3; g <= 0; end
       3: if (a2) arb <= 4;
          else    begin arb <= 0; t <= 0; end
       default: if (!a2) begin
-                 if (r2 && !rmc_flag) begin arb <= 1; g <= 1; grants++; end
+                 if (r2 && !rmc_locked) begin arb <= 1; g <= 1; grants++; end
                  else                 begin arb <= 0; t <= 0; end
                end
     endcase
@@ -209,6 +210,9 @@ module m68030_bfm (
       wd = m68030_wmux(s, o, opv);
       bus_cycle(cur, (s == 4) ? 2'b00 : s[1:0], read, wd, rd, tm);
       log = {log, (log == "") ? "" : " ", $sformatf("%s%0d@%h:%s", read ? "r" : "w", s, cur, term_name(tm))};
+      // UM 7.7.4: bus requests are honoured during the first read of an RMC
+      // sequence (so relinquish-and-retry works there), not after it.
+      if (rmc_flag && tm != T_RETRY) rmc_locked = 1;
       if (tm == T_RETRY) begin
         // UM 7.5.2: wait for HALT negated, then the same cycle again.
         retries++;
@@ -241,6 +245,7 @@ module m68030_bfm (
     #1;
     rmc_v = 1;
     rmc_flag = 0;
+    rmc_locked = 0;
   endtask
 
 endmodule

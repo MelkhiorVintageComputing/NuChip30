@@ -32,6 +32,16 @@
 // lets its DSACK go and waits for the NuBus side quietly, so that its late
 // answer never lands on a later cycle.
 //
+// Relinquish and retry (UM 7.5.2, 7.7.4; doc/spec.md 7): when a NuBus card needs
+// the processor bus while the CPU is held here waiting for NuBus, nc30_cpu_master
+// asserts BR and asks (retry_req) for the CPU's cycle to be ended with BERR+HALT.
+// The NuBus request stays in flight. HALT is held until the bridge has the
+// processor bus (halt_release), so the CPU cannot run the cycle again first. The
+// CPU then runs exactly the same cycle again (UM 7.5.2: same address, function
+// code and size), and the slave picks up the same request -- its answer may have
+// arrived meanwhile. Retry is not allowed in a read-modify-write sequence after
+// its first cycle (UM 7.5.2); retry_ok says when it is.
+//
 // Read-modify-write (UM 7.3.3): an access with RMC asserted is a locked request;
 // the NuBus side opens the resource-locked tenure (DCDMF p104). When RMC is seen
 // negated between cycles the tenure is closed, before anything else.
@@ -55,6 +65,10 @@ module nc30_cpu_slave (
     output logic        dsack_oe,
     output logic        berr_n_o,      // open collector
     output logic        waiting,       // the CPU is held in a cycle waiting for NuBus
+    output logic        retry_ok,      // ... and that cycle may be retried
+    input  logic        retry_req,     // end it with BERR+HALT (relinquish and retry)
+    input  logic        halt_release,  // the bridge has the processor bus
+    output logic        halt_n_o,      // open collector
 
     // to the NuBus master, through nc30_hs
     output logic        req,           // pulse, with the bundle below loaded
@@ -68,14 +82,17 @@ module nc30_cpu_slave (
     input  logic [31:0] rsp_rdata
 );
 
-  typedef enum logic [2:0] {
+  typedef enum logic [3:0] {
     C_IDLE,
     C_WAIT,      // request sent, waiting for the NuBus side
     C_TERM,      // DSACK or BERR asserted, waiting for AS negated
     C_REL,       // DSACK driven negated for half a clock
     C_BERR,      // immediate bus error, waiting for AS negated
     C_UNLK,      // closing a locked tenure
-    C_ABORT      // the CPU gave up on the cycle; waiting for the NuBus side
+    C_ABORT,     // the CPU gave up on the cycle; waiting for the NuBus side
+    C_RTERM,     // BERR+HALT asserted, waiting for AS negated
+    C_RHOLD,     // HALT held until the bridge has the processor bus
+    C_RETRIED    // waiting for the CPU to run the cycle again
   } st_e;
 
   st_e st, st_nxt;
@@ -86,6 +103,9 @@ module nc30_cpu_slave (
   logic        rw_q;
   logic [31:0] d_q;
   logic        rmc_active, rmc_active_nxt;
+  logic        done_seen, done_seen_nxt;   // the answer came while retrying
+  logic        rmc_later;                  // a cycle of this RMC sequence has ended
+  logic        as_q;
 
   // nc30_lanes on the latched cycle.
   logic [1:0]  l_tm, l_ad10;
@@ -107,6 +127,9 @@ module nc30_cpu_slave (
                    (a_i[31:28] >= nc30_pkg::CPU_NUBUS_MIN_A31_28);
   assign mb_slot = (a_i[31:24] == nc30_pkg::MOTHERBOARD_SLOT_A31_24);
 
+  logic        dsack_oe_p;     // rising-edge enable
+  logic        dsack_off;      // falling-edge release
+
   logic        latch;
   logic        req_nxt, unlock_nxt, lock_nxt;
   logic [31:0] d_nxt;
@@ -115,6 +138,14 @@ module nc30_cpu_slave (
   logic        ciin_nxt;
   logic        dsack_oe_nxt;
   logic        berr_nxt;
+  logic        halt_nxt;
+  logic        rsp_ready;
+  logic        same_cycle;
+
+  assign rsp_ready  = done | done_seen;
+  // Nothing is latched again for a re-run (the write data are already in the
+  // request), so a write need not wait for its DS here.
+  assign same_cycle = sel && (a_i == a_q) && (siz_i == siz_q) && (rw_i == rw_q);
 
   always_comb begin
     st_nxt         = st;
@@ -127,8 +158,10 @@ module nc30_cpu_slave (
     d_oe_nxt       = d_oe;
     dsack_nxt      = dsack_n_o;
     ciin_nxt       = ciin_n_o;
-    dsack_oe_nxt   = dsack_oe;
+    dsack_oe_nxt   = dsack_oe_p;
     berr_nxt       = berr_n_o;
+    halt_nxt       = halt_n_o;
+    done_seen_nxt  = done_seen | done;
 
     unique case (st)
       C_IDLE: begin
@@ -152,6 +185,7 @@ module nc30_cpu_slave (
           dsack_oe_nxt   = 1'b1;                      // own the cycle: DSACK negated,
           dsack_nxt      = 2'b11;                     // CIIN asserted from now on
           ciin_nxt       = 1'b0;
+          done_seen_nxt  = 1'b0;
           st_nxt         = C_WAIT;
         end
       end
@@ -160,9 +194,14 @@ module nc30_cpu_slave (
         if (as_n_i) begin
           dsack_nxt = 2'b11;
           ciin_nxt  = 1'b1;
-          if (done) st_nxt = C_REL;
-          else      st_nxt = C_ABORT;
-        end else if (done) begin
+          if (rsp_ready) st_nxt = C_REL;
+          else           st_nxt = C_ABORT;
+        end else if (retry_req && retry_ok && !rsp_ready) begin
+          berr_nxt = 1'b0;                            // UM 7.5.2: BERR+HALT = retry
+          halt_nxt = 1'b0;
+          st_nxt   = C_RTERM;
+        end else if (rsp_ready) begin
+          done_seen_nxt = 1'b0;
           st_nxt = C_TERM;
           if (rsp_status == nc30_pkg::ST_COMPLETE) begin
             // UM table 7-1: DSACK1/0 = L/L 32-bit port, L/H 16-bit port.
@@ -205,15 +244,41 @@ module nc30_cpu_slave (
 
       C_ABORT: begin
         dsack_oe_nxt = 1'b0;
-        if (done) st_nxt = C_IDLE;
+        if (rsp_ready) st_nxt = C_IDLE;
+      end
+
+      C_RTERM: begin
+        if (as_n_i) begin
+          berr_nxt  = 1'b1;
+          dsack_nxt = 2'b11;
+          ciin_nxt  = 1'b1;
+          st_nxt    = C_RHOLD;
+        end
+      end
+
+      C_RHOLD: begin
+        dsack_oe_nxt = 1'b0;
+        if (halt_release) begin
+          halt_nxt = 1'b1;
+          st_nxt   = C_RETRIED;
+        end
+      end
+
+      C_RETRIED: begin
+        if (same_cycle) begin
+          dsack_oe_nxt = 1'b1;                        // the same cycle again
+          dsack_nxt    = 2'b11;
+          ciin_nxt     = 1'b0;
+          st_nxt       = C_WAIT;
+        end else if (sel) begin
+          st_nxt = C_ABORT;                           // not what was retried
+        end
       end
 
       default: st_nxt = C_IDLE;
     endcase
   end
 
-  logic dsack_oe_p;     // rising-edge enable
-  logic dsack_off;      // falling-edge release
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -232,6 +297,10 @@ module nc30_cpu_slave (
       ciin_n_o   <= 1'b1;
       dsack_oe_p <= 1'b0;
       berr_n_o   <= 1'b1;
+      halt_n_o   <= 1'b1;
+      done_seen  <= 1'b0;
+      rmc_later  <= 1'b0;
+      as_q       <= 1'b1;
     end else begin
       st         <= st_nxt;
       rmc_active <= rmc_active_nxt;
@@ -250,6 +319,13 @@ module nc30_cpu_slave (
       ciin_n_o   <= ciin_nxt;
       dsack_oe_p <= dsack_oe_nxt;
       berr_n_o   <= berr_nxt;
+      halt_n_o   <= halt_nxt;
+      done_seen  <= done_seen_nxt;
+      // UM 7.5.2: only the first cycle of an RMC sequence may be retried. A
+      // cycle has ended when AS rises; any cycle counts, not only ours.
+      as_q       <= as_n_i;
+      if (rmc_n_i)                rmc_later <= 1'b0;
+      else if (!as_q && as_n_i)   rmc_later <= 1'b1;
     end
   end
 
@@ -258,10 +334,11 @@ module nc30_cpu_slave (
   // two flops changes on any edge, so the AND does not glitch.
   always_ff @(negedge clk or negedge rst_n) begin
     if (!rst_n) dsack_off <= 1'b0;
-    else        dsack_off <= (st == C_REL) || (st == C_ABORT);
+    else        dsack_off <= (st == C_REL) || (st == C_ABORT) || (st == C_RHOLD);
   end
 
   assign dsack_oe = dsack_oe_p & ~dsack_off;
   assign waiting  = (st == C_WAIT);
+  assign retry_ok = (st == C_WAIT) & (rmc_n_i | ~rmc_later);
 
 endmodule
