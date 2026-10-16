@@ -37,6 +37,7 @@ tri1         cpu_berr_n;
 tri1         cpu_halt_n;
 tri1         cpu_br_n;
 tri1         cpu_bgack_n;
+tri1         cpu_sterm_n;
 logic        cpu_bg_n;
 
 m68030_bfm u_cpu (
@@ -69,7 +70,7 @@ nc30_core #(.TIMEOUT_CYCLES(256)) u_dut (
     .ds_n_i(cpu_ds_n), .ds_n_o(c_ds_n_o), .mst_oe(c_mst_oe),
     .d_i(cpu_d), .d_o(c_d_o), .d_oe(c_d_oe), .rmc_n_i(cpu_rmc_n),
     .dsack_n_i(cpu_dsack_n), .dsack_n_o(c_dsack_n_o), .ciin_n_o(c_ciin_n_o), .dsack_oe(c_dsack_oe),
-    .sterm_n_i(1'b1), .berr_n_i(cpu_berr_n), .berr_n_o(c_berr_n_o),
+    .sterm_n_i(cpu_sterm_n), .berr_n_i(cpu_berr_n), .berr_n_o(c_berr_n_o),
     .halt_n_i(cpu_halt_n), .halt_n_o(c_halt_n_o), .br_n_o(c_br_n_o), .bg_n_i(cpu_bg_n),
     .bgack_n_i(cpu_bgack_n), .bgack_n_o(c_bgack_n_o),
     .nub_clk(nub_clk), .nub_reset_n_i(1'b1), .nub_id_n_i(dut_id_n),

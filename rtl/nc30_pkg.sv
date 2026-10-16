@@ -70,6 +70,13 @@ package nc30_pkg;
   localparam logic [3:0] CPU_NUBUS_MIN_A31_28 = 4'h6;
   localparam logic [7:0] MOTHERBOARD_SLOT_A31_24 = 8'hF0;
 
+  // DCDMF table 7-3 p135: NuBus $F080_0000..$F0FF_FFFF is the ROM, aliased over
+  // processor $4000_0000..$4FFF_FFFF; ch.1 p34 places it at $4x80_0000..$4xFF_FFFF.
+  // The bridge uses the alias with x = 0. NuBus $F000_0000..$F07F_FFFF is I/O,
+  // aliased over $5000_0000..$5FFF_FFFF ("do not access from a slot card").
+  localparam logic [7:0] HOST_ROM_A31_24 = 8'h40;
+  localparam logic [7:0] HOST_IO_A31_24  = 8'h50;
+
   // MC68030 function code for CPU space -- UM 4.2 / 7.1.2: never a memory access.
   localparam logic [2:0] FC_CPU_SPACE = 3'b111;
   // Function code the bridge uses when it masters the processor bus on behalf of

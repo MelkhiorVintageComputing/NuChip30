@@ -35,8 +35,10 @@ SRCS := rtl/nc30_rst_sync.sv \
         rtl/nc30_arbiter.sv \
         rtl/nc30_timeout.sv \
         rtl/nc30_nubus_master.sv \
+        rtl/nc30_nubus_slave.sv \
         rtl/nc30_nubus.sv \
         rtl/nc30_cpu_slave.sv \
+        rtl/nc30_cpu_master.sv \
         rtl/nc30_core.sv
 
 RTL := $(PKGS) $(SRCS)
@@ -143,7 +145,7 @@ check: lint sim
 # The clock-domain crossing at every MC68030 speed grade (16, 20, 25, 33, 50 MHz)
 # and at two periods unrelated to the NuBus clock.
 SWEEP_PERIODS ?= 62.5 50 40 30 20 37.3 23.1
-SWEEP_TBS     ?= cpu2nubus_tb
+SWEEP_TBS     ?= cpu2nubus_tb nubus2cpu_tb
 sweep: dirs
 	@$(MAKE) --no-print-directory sim TBS="$(SWEEP_TBS)" > /dev/null || true
 	@ok=1; for tb in $(SWEEP_TBS); do for p in $(SWEEP_PERIODS); do \

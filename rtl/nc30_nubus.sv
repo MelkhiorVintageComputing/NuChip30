@@ -5,7 +5,8 @@
 // NuChip30 - MC68030 to NuBus host bridge
 //
 // The NuBus side of the bridge, everything in the nub_clk domain: input sampling,
-// the master (CPU -> NuBus), the chassis timeout, and the pins. Internally all
+// the master (CPU -> NuBus), the slave (NuBus -> host), the chassis timeout, and
+// the pins. Internally all
 // logical (1 = asserted); the inversion to the active-low pins is here.
 //
 // The units that can drive the same three-state line never do so in the same
@@ -16,7 +17,9 @@
 // cycle; NuBus samples 75 ns later.
 
 module nc30_nubus #(
-    parameter int TIMEOUT_CYCLES = 256
+    parameter int TIMEOUT_CYCLES = 256,
+    parameter int SLAVE_LIMIT    = 200,
+    parameter bit IO_WINDOW      = 1'b0
 ) (
     input  logic        clk,
     input  logic        rst_n,         // synchronous to clk on release
@@ -48,7 +51,19 @@ module nc30_nubus #(
     input  logic [31:0] mreq_wdata,
     output logic        mdone,
     output logic [1:0]  mrsp_status,
-    output logic [31:0] mrsp_rdata
+    output logic [31:0] mrsp_rdata,
+
+    // slave requests (to the CPU side)
+    output logic        sreq,
+    output logic        sreq_release,
+    output logic        sreq_lock,
+    output logic [31:0] sreq_addr,
+    output logic [2:0]  sreq_size,
+    output logic        sreq_rw,
+    output logic [31:0] sreq_wdata,
+    input  logic        sdone,
+    input  logic [1:0]  srsp_status,
+    input  logic [31:0] srsp_rdata
 );
 
   logic [31:0] s_ad;
@@ -91,6 +106,20 @@ module nc30_nubus #(
       .req_tm(mreq_tm), .req_wdata(mreq_wdata),
       .done(mdone), .rsp_status(mrsp_status), .rsp_rdata(mrsp_rdata));
 
+  logic [31:0] sl_ad;
+  logic        sl_ad_oe;
+  logic [1:0]  sl_tm;
+  logic        sl_tm_oe, sl_ack, sl_ack_oe;
+
+  nc30_nubus_slave #(.LIMIT(SLAVE_LIMIT), .IO_WINDOW(IO_WINDOW)) u_slave (
+      .clk(clk), .rst_n(rst_n),
+      .s_ad(s_ad), .s_tm(s_tm), .s_start(s_start), .s_ack(s_ack),
+      .ad_o(sl_ad), .ad_oe(sl_ad_oe), .tm_o(sl_tm), .tm_oe(sl_tm_oe),
+      .ack_o(sl_ack), .ack_oe(sl_ack_oe),
+      .req(sreq), .req_release(sreq_release), .req_lock(sreq_lock), .req_addr(sreq_addr),
+      .req_size(sreq_size), .req_rw(sreq_rw), .req_wdata(sreq_wdata),
+      .done(sdone), .rsp_status(srsp_status), .rsp_rdata(srsp_rdata));
+
   logic       t_ack;
   logic [1:0] t_tm;
   logic       t_oe;
@@ -99,15 +128,16 @@ module nc30_nubus #(
       .clk(clk), .rst_n(rst_n), .s_start(s_start), .s_ack(s_ack), .s_busy(s_busy),
       .ack_o(t_ack), .tm_o(t_tm), .oe(t_oe));
 
-  // Pins.
-  assign ad_n_o    = ~m_ad;
-  assign ad_oe     = m_ad_oe;
-  assign tm_n_o    = ~(t_oe ? t_tm : m_tm);
-  assign tm_oe     = m_tm_oe | t_oe;
+  // Pins. The master, the slave and the timeout never drive the same line in the
+  // same cycle (doc/design.md).
+  assign ad_n_o    = ~(sl_ad_oe ? sl_ad : m_ad);
+  assign ad_oe     = m_ad_oe | sl_ad_oe;
+  assign tm_n_o    = ~(t_oe ? t_tm : (sl_tm_oe ? sl_tm : m_tm));
+  assign tm_oe     = m_tm_oe | sl_tm_oe | t_oe;
   assign start_n_o = ~m_start;
   assign start_oe  = m_start_oe;
-  assign ack_n_o   = ~(t_oe ? t_ack : m_ack);
-  assign ack_oe    = m_ack_oe | t_oe;
+  assign ack_n_o   = ~(t_oe ? t_ack : (sl_ack_oe ? sl_ack : m_ack));
+  assign ack_oe    = m_ack_oe | sl_ack_oe | t_oe;
   assign rqst_n_o  = ~m_rqst;
   assign arb_n_o   = ~m_arb;
 

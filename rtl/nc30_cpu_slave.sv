@@ -54,6 +54,7 @@ module nc30_cpu_slave (
     output logic        ciin_n_o,
     output logic        dsack_oe,
     output logic        berr_n_o,      // open collector
+    output logic        waiting,       // the CPU is held in a cycle waiting for NuBus
 
     // to the NuBus master, through nc30_hs
     output logic        req,           // pulse, with the bundle below loaded
@@ -261,5 +262,6 @@ module nc30_cpu_slave (
   end
 
   assign dsack_oe = dsack_oe_p & ~dsack_off;
+  assign waiting  = (st == C_WAIT);
 
 endmodule

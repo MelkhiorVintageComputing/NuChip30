@@ -12,10 +12,13 @@
 // Two clock domains: clk_cpu (the MC68030 CLK) and nub_clk (the NuBus /CLK pin,
 // rising edge = driving edge, falling edge = sampling edge).
 //
-// Phase 4: CPU -> NuBus. The processor-bus master (NuBus -> host) is not there yet.
+// Both directions: CPU -> NuBus (nc30_cpu_slave, nc30_nubus_master) and
+// NuBus -> host (nc30_nubus_slave, nc30_cpu_master).
 
 module nc30_core #(
-    parameter int TIMEOUT_CYCLES = 256
+    parameter int TIMEOUT_CYCLES = 256,
+    parameter int SLAVE_LIMIT    = 200,
+    parameter bit IO_WINDOW      = 1'b0
 ) (
     input  logic        rst_n,
 
@@ -101,13 +104,14 @@ module nc30_core #(
   logic [31:0] s_d_o;
   logic        s_d_oe;
   logic        s_berr_n;
+  logic        cpu_wait;
 
   nc30_cpu_slave u_cpu_slave (
       .clk(clk_cpu), .rst_n(rst_cpu_n),
       .a_i(a_i), .fc_i(fc_i), .siz_i(siz_i), .rw_i(rw_i), .as_n_i(as_n_i), .ds_n_i(ds_n_i),
       .rmc_n_i(rmc_n_i), .d_i(d_i), .d_o(s_d_o), .d_oe(s_d_oe),
       .dsack_n_o(dsack_n_o), .ciin_n_o(ciin_n_o), .dsack_oe(dsack_oe), .berr_n_o(s_berr_n),
-      .req(creq), .req_unlock(creq_unlock), .req_lock(creq_lock), .req_addr(creq_addr),
+      .waiting(cpu_wait), .req(creq), .req_unlock(creq_unlock), .req_lock(creq_lock), .req_addr(creq_addr),
       .req_tm(creq_tm), .req_wdata(creq_wdata),
       .done(cdone), .rsp_status(mrsp_status), .rsp_rdata(mrsp_rdata));
 
@@ -115,8 +119,37 @@ module nc30_core #(
       .clk_a(clk_cpu), .rst_a_n(rst_cpu_n), .a_req(creq), .a_done(cdone),
       .clk_b(nub_clk), .rst_b_n(rst_nub_n), .b_req(mreq), .b_done(mdone));
 
+  // NuBus cards reaching host memory: nc30_nubus_slave in the NuBus domain asks,
+  // through a second nc30_hs, nc30_cpu_master to do the access on the 68030 bus.
+  logic        sreq_n, sreq_release, sreq_lock, sreq_rw;
+  logic [31:0] sreq_addr, sreq_wdata;
+  logic [2:0]  sreq_size;
+  logic        sdone_n;
+  logic        sreq_c, sdone_c;
+  logic [1:0]  srsp_status;
+  logic [31:0] srsp_rdata;
+
+  logic [31:0] m_d_o;
+  logic        m_d_oe;
+
+  nc30_cpu_master u_cpu_master (
+      .clk(clk_cpu), .rst_n(rst_cpu_n),
+      .a_o(a_o), .fc_o(fc_o), .siz_o(siz_o), .rw_o(rw_o), .as_n_o(as_n_o), .ds_n_o(ds_n_o),
+      .mst_oe(mst_oe), .as_n_i(as_n_i), .d_i(d_i), .d_o(m_d_o), .d_oe(m_d_oe),
+      .dsack_n_i(dsack_n_i), .sterm_n_i(sterm_n_i), .berr_n_i(berr_n_i), .halt_n_i(halt_n_i),
+      .br_n_o(br_n_o), .bg_n_i(bg_n_i), .bgack_n_i(bgack_n_i), .bgack_n_o(bgack_n_o),
+      .cpu_wait(cpu_wait),
+      .req(sreq_c), .req_release(sreq_release), .req_lock(sreq_lock), .req_addr(sreq_addr),
+      .req_size(sreq_size), .req_rw(sreq_rw), .req_wdata(sreq_wdata),
+      .done(sdone_c), .rsp_status(srsp_status), .rsp_rdata(srsp_rdata));
+
+  nc30_hs u_hs_s (
+      .clk_a(nub_clk), .rst_a_n(rst_nub_n), .a_req(sreq_n), .a_done(sdone_n),
+      .clk_b(clk_cpu), .rst_b_n(rst_cpu_n), .b_req(sreq_c), .b_done(sdone_c));
+
   // ------------------------------------------------------------- NuBus side
-  nc30_nubus #(.TIMEOUT_CYCLES(TIMEOUT_CYCLES)) u_nubus (
+  nc30_nubus #(.TIMEOUT_CYCLES(TIMEOUT_CYCLES), .SLAVE_LIMIT(SLAVE_LIMIT),
+               .IO_WINDOW(IO_WINDOW)) u_nubus (
       .clk(nub_clk), .rst_n(rst_nub_n),
       .id_n_i(nub_id_n_i),
       .ad_n_i(nub_ad_n_i), .ad_n_o(nub_ad_n_o), .ad_oe(nub_ad_oe),
@@ -127,25 +160,20 @@ module nc30_core #(
       .arb_n_i(nub_arb_n_i), .arb_n_o(nub_arb_n_o),
       .mreq(mreq), .mreq_unlock(creq_unlock), .mreq_lock(creq_lock),
       .mreq_addr(creq_addr), .mreq_tm(creq_tm), .mreq_wdata(creq_wdata),
-      .mdone(mdone), .mrsp_status(mrsp_status), .mrsp_rdata(mrsp_rdata));
+      .mdone(mdone), .mrsp_status(mrsp_status), .mrsp_rdata(mrsp_rdata),
+      .sreq(sreq_n), .sreq_release(sreq_release), .sreq_lock(sreq_lock),
+      .sreq_addr(sreq_addr), .sreq_size(sreq_size), .sreq_rw(sreq_rw),
+      .sreq_wdata(sreq_wdata), .sdone(sdone_n), .srsp_status(srsp_status),
+      .srsp_rdata(srsp_rdata));
 
-  // The processor-bus master (phase 5) is not there yet.
-  assign a_o           = '0;
-  assign fc_o          = '0;
-  assign siz_o         = '0;
-  assign rw_o          = 1'b1;
-  assign as_n_o        = 1'b1;
-  assign ds_n_o        = 1'b1;
-  assign mst_oe        = 1'b0;
-  assign d_o           = s_d_o;
-  assign d_oe          = s_d_oe;
+  // D31-0: the slave drives it answering a CPU read, the master on its own
+  // writes; never both, since the master only drives with the bus granted.
+  assign d_o           = m_d_oe ? m_d_o : s_d_o;
+  assign d_oe          = m_d_oe | s_d_oe;
   assign berr_n_o      = s_berr_n;
   assign halt_n_o      = 1'b1;
-  assign br_n_o        = 1'b1;
-  assign bgack_n_o     = 1'b1;
 
   logic unused_ok;
-  assign unused_ok = &{1'b1, dsack_n_i, sterm_n_i, berr_n_i, halt_n_i,
-                       bg_n_i, bgack_n_i};
+  assign unused_ok = &{1'b1};
 
 endmodule
