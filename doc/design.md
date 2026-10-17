@@ -70,6 +70,97 @@ and with `USE_CLKGEN = 1` instantiates `nc30_clkgen` to be the backplane's `/CLK
 constraints declare it as a generated clock). Pin locations and I/O delays wait for a
 board.
 
+## External transceivers (`EXT_XCVR = 1`, `nc30_top_fpga_xcvr`)
+
+A build of the same core in which address and data do not pass through the FPGA. Four
+inverting **74ACT16651** registered transceivers (doc/spec.md §8; inverting because
+`/AD` is active low) join A23–2 to `/AD23–2` (the *address pair*) and D31–0 to
+`/AD31–0` with the byte swap (the *data pair*); wiring in doc/pinout.md. This is the
+arrangement of DCDMF Fig 1-8 (p33): one transceiver for the address and one for the
+data on each byte lane. The FPGA keeps A31–24 and A1–0 (decode, the ROM alias
+rewrite `$F08x` → `$4x`, the size), `/AD31–24`, `/AD1–0` (the start cycle's slot and
+size) and `/AD23` as an input (the ROM window decode), and drives twelve transceiver
+controls.
+
+### How each transfer goes
+
+Each transceiver register is loaded from one side and read out on the other, so the
+register's side decides the clock domain: the B side (NuBus) is driven and loaded by
+`nub_clk` flops, the A side (68030) by `clk_cpu` flops.
+
+| Transfer | Path | Loaded by | Driven by |
+|---|---|---|---|
+| CPU address → start cycle | address A→B register | `x_clkab_a`, the clock after the cycle is latched | `x_oeab_a` in the start cycle; the FPGA drives `/AD31–24`, `/AD1–0` |
+| CPU write data | data pair, **real time** (`x_sab_d = 0`) | — | `x_oeab_d` in the data cycles |
+| NuBus read data → CPU | data B→A register | `x_clkba_d`, every sample edge from cycle 2 to the ack | `x_oeba_d_n`, with DSACK |
+| card address → processor bus | address B→A register | `x_clkba_a`, every sample edge while idle and nothing in flight | `x_oeba_a_n` while the bridge masters the bus; the FPGA drives A31–24, A1–0 |
+| card write data | data B→A register | `x_clkba_d` at the data's sample edge | `x_oeba_d_n` in the processor-bus write |
+| card read data → ack cycle | data A→B register | `x_clkab_d` at the falling edge the data are taken | `x_oeab_d` in the ack cycle |
+
+A **capture window** (`nc30_capwin`) loads at a sample edge whose meaning is only
+known from that same edge's sample (is this the ack? the start addressed to us?): it
+loads at every falling edge while enabled, and the rising-edge logic closes it, so the
+last load is the right one. Apple's own card example latches the NuBus address the
+same way (DCDMF p234). The clock-domain rule is unchanged: every register is loaded
+before the toggle or level that announces it crosses.
+
+### Who owns each register
+
+- **Address A→B, address B→A:** one user each (the CPU's address, the card's).
+  The card's address window closes while a request is in flight, including an
+  abandoned one, which still runs on the processor bus (`nubus2cpu_tb` 7g).
+- **Data A→B:** only card-read data, because CPU write data go through in real time.
+  The price: a write starts on NuBus only while the CPU is in its cycle (`attached`, a
+  synchronised level from `nc30_cpu_slave`). If the CPU is made to relinquish and
+  retry, the NuBus master withdraws from arbitration, and starts once the CPU runs the
+  cycle again. The level is enough: the CPU let go of its cycle before the bridge was
+  granted the processor bus, so the level has crossed by the time the card's access
+  is over and NuBus is free. A re-run write is picked up at its AS, before its data
+  are driven (UM 7.3.2 p7-42: S2), but the data cycle is a synchroniser and a start
+  cycle later.
+- **Data B→A:** a CPU read's answer and a card write's data. `ba_busy`
+  (`nc30_nubus`) is set at the edge after our read's ack cycle and cleared when
+  `nc30_cpu_slave` says the answer is taken or dropped (the `rdel` toggle). While it
+  is set no card access is passed to the processor side: a card write would overwrite
+  the answer, and a card's locked tenure would keep the processor bus from the CPU
+  that has to take it (`nubus2cpu_tb` 7e). The give-up timer still applies.
+
+### Decisions
+
+- **Cards reach 32-bit host ports only.** The lanes are wired, so the bridge cannot
+  smear or move bytes for dynamic bus sizing; a 16- or 8-bit port's answer ends the
+  access with a bus error. Host RAM and ROM are 32-bit on the NuChip30 Macs, and DCDMF
+  p34 warns that card access to anything else is unsupported. The I/O window is off.
+- **No read is held back during a card's kept tenure.** The CPU could not take its
+  answer then, but a card in a resource-locked tenure holds NuBus locked ("bus
+  locking always accompanies resource locking", IEEE appendix A1 p63), so no read of
+  ours can run in it.
+- **The address compare of a retried cycle** sees A31–24 and A1–0 only (with SIZ, R/W
+  and FC); the 68030 runs exactly the same cycle again (UM 7.5.2).
+- **Start → data handover on `/AD`:** the address transceivers and the FPGA turn off
+  as the data transceivers turn on, at the same rising edge; they may overlap for a
+  few ns, 75 ns before the sample edge.
+- **A CPU abandoning a write** (a bus timer's BERR, DCDMF p352) after its NuBus
+  transaction has started would leave its data cycle undriven. The bus timer (44 µs)
+  is longer than the NuBus timeout (25.6 µs), so it does not happen.
+
+### Board timing
+
+- `x_clkab_d` for a card read from a **synchronous (STERM) port**: the 68030 only
+  requires the data to stay 6 ns after CLK low at 50 MHz (EC #30; 8 ns at 25 MHz),
+  and the '651 needs 1 ns of hold after its clock. The FPGA's clock-to-out plus the
+  trace must therefore be under 5 ns at 50 MHz. The testbench board uses 4 ns. DSACK
+  ports hold their data until DS negates, half a clock later.
+- **CPU reads:** `x_oeba_d_n` is enabled with DSACK, and the '651's enable delay
+  (≤ 13.9 ns) plus the FPGA's output delay must fit before the 68030 latches the data
+  one and a half clocks later (30 ns at 50 MHz).
+- **NuBus:** the transceivers add up to 17.8 ns to the bridge's outputs and are loaded
+  just after the sample edge; NuBus allows 75 ns, and drivers hold the bus until the
+  next rising edge, 25 ns after the sample.
+- **Drive:** the '651 meets IEEE table 6's DC drive (24 mA); its transient
+  pull-down is characterised only as 75 mA at 1.65 V against the 80 mA asked
+  (doc/spec.md §8).
+
 ## Decisions
 
 ### Nonaligned accesses — doc/spec.md §6.2
@@ -142,7 +233,10 @@ never lands on a later cycle (`cpu2nubus_tb` test 10).
 | `nubus2cpu_tb` | cards → host memory: all sizes, 32/16/8-bit and STERM ports, ROM alias, BERR, retry, block, deadlock (retry, late re-run, locked tenure, RMC fallback), card resource lock |
 | `stress_tb` | the CPU and two card masters at once, random sizes/offsets/targets, TAS and card locked RMW, against shadow memories; final memory sweep |
 | `clkgen_tb` | `/CLK` period and 75/25 shape, power-on and stretched `/RESET` |
+| `sn74abt16652_tb`, `sn74act16651_tb` | the transceiver models against their datasheets: function table, delays, setup/hold, pulse width |
+| `make sim-ext` | `cpu2nubus_tb`, `nubus2cpu_tb`, `stress_tb` on the external-transceiver variant (`NC30_EXT`), the four '651 models between the bridge and the buses, outputs going X inside their switching windows |
 
 `make sweep` runs the two end-to-end testbenches at 16, 20, 25, 33 and 50 MHz and two
-unrelated periods; `make stress` runs `stress_tb` over 8 seeds × 4 clock periods. Each behaviour above was mutation-checked: removing it makes a
+unrelated periods; `make stress` runs `stress_tb` over 8 seeds × 4 clock periods; both
+take `EXT=1` for the external-transceiver variant. Each behaviour above was mutation-checked: removing it makes a
 testbench fail.

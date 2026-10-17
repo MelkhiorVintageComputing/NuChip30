@@ -47,7 +47,8 @@ manual is worth something.
 - Asynchronous active-low reset in the sensitivity list
 - A **posedge flop and a negedge flop combined with XOR** to make an output that changes
   on both edges (`rd68021_dedge_ff`). Only one side can change at any instant, so the
-  result is glitch-free, and every tool infers it correctly.
+  result is glitch-free, and every tool infers it correctly. `nc30_capwin` uses it to
+  clock an external transceiver register just after each falling edge.
 - **A bus pin comes from a flip-flop**, not from a decode of a state register. A decode
   of a multi-bit register glitches when two of its bits change on one edge and the
   decode is true of a code in between, and no RTL simulation shows it. Each strobe is

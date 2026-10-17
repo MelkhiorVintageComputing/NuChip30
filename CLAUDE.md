@@ -10,6 +10,9 @@ in the Macintosh IIci (DCDMF ch.1): it is the *host* side of NuBus.
 - Locking: CPU RMC → attention-resource-lock / bus lock / attention-null; a card's
   resource-locked tenure → processor bus held.
 - Optional `/CLK` and `/RESET` generation in a separate module.
+- A second build (`EXT_XCVR = 1`, top `nc30_top_fpga_xcvr`) in which four inverting
+  74ACT16651 transceivers carry A23–2 and D31–0 to `/AD`, and the FPGA only steers
+  them (doc/design.md "External transceivers").
 
 Short-term target: FPGA, Artix-7 first.
 
@@ -32,7 +35,8 @@ model, and it is a card, not a host. The arbiter of behaviour is the documentati
 | The Mac's NuBus, the NuChip, byte lanes, locking, nonaligned accesses | `Inputs/doc/Designing_Cards_and_Drivers_for_the_Macintosh_Family_3rd_Edition_1992.pdf` (DCDMF; PDF page = printed + 41). Ch.1 p31–35, ch.2–4 p37–105, ch.7 p131–139 |
 | 68030 bus | `Inputs/MC68030_Doc_More_Readable/MC68030UM_split/09-section-07-bus-operation.pdf` (UM §7) |
 | 68030 signals | `.../MC68030UM_split/07-section-05-signal-description.pdf` |
-| 68030 AC timing | `Inputs/MC68030_Doc_More_Readable/MC68030EC_split/` |
+| 68030 AC timing | `Inputs/MC68030_Doc_More_Readable/MC68030EC_split/` (`ac-electrical-specifications.csv`) |
+| External transceivers | `Inputs/doc/74act16651.pdf` (used), `Inputs/doc/sn74abt16652.pdf` (its non-inverting sibling) |
 
 `doc/spec.md` distils every fact the RTL relies on, with its citation, and records each
 **Decision** made where the documents are silent. Update it when you learn something.
@@ -57,7 +61,7 @@ falling edge samples). Nothing crosses except through `nc30_sync` or `nc30_hs`.
 |---|---|
 | `rtl/` | the bridge, one module per file, prefix `nc30_` |
 | `sim/tb/` | testbenches, `*_tb.sv`, each prints `PASS` or `FAIL` |
-| `sim/models/` | bus-functional models: 68030 master, host RAM, NuBus cards, backplane |
+| `sim/models/` | bus-functional models: 68030 master, host RAM, NuBus cards, backplane, TI transceivers |
 | `scripts/` | Vivado / Quartus / Questa wrappers and constraints |
 | `tools/` | `src_lint.py` (portability rules the free tools miss) |
 | `doc/` | `spec.md`, `design.md`, `pinout.md`, `coding-standard.md` |
@@ -67,12 +71,15 @@ falling edge samples). Nothing crosses except through `nc30_sync` or `nc30_hs`.
 ```sh
 make lint          # source rules + iverilog + Verilator + yosys
 make sim           # every testbench (TBS="x_tb" for one)
-make check         # the gate: lint + sim
+make sim-ext       # the end-to-end testbenches on the external-transceiver variant
+make check         # the gate: lint + sim + sim-ext
 make sweep         # end-to-end testbenches at every 68030 clock grade
 make stress        # random concurrent traffic, 8 seeds x 4 clocks
-make synth         # Vivado synthesis (xc7a100tcsg324-1); TOP=nc30_top_fpga for the padded top
+                   # make sweep EXT=1 / make stress EXT=1: the external-transceiver variant
+make synth         # Vivado synthesis (xc7a100tcsg324-1); TOP=nc30_top_fpga for the padded top,
+                   # TOP=nc30_top_fpga_xcvr for the external-transceiver one
 make impl          # Vivado OOC place and route of nc30_core
-                   # GENERICS="USE_CLKGEN=1" passes generics to both
+                   # GENERICS="USE_CLKGEN=1" passes generics to both (EXT_XCVR=1 for the core)
 make lint-quartus  # Quartus analysis and synthesis
 make lint-questa   # Questa vlog + vopt (no vsim licence on this machine)
 ```
