@@ -351,3 +351,38 @@ these rules and against the DCDMF examples.
 | DSACK coding per misaligned case | Decision in §6.2, from the two DCDMF examples. |
 | 24-bit mode `$sxxxxx` → `$Fs0xxxxx` translation (DCDMF ch.7) | Out of scope: on the IIci it is done before the bridge sees the address. |
 | Bus timer (`/BERR` after 44 µs of AS, DCDMF p352, p355) | Main logic board function, not the bridge's. The NuBus timeout (25.6 µs) is shorter. |
+
+---
+
+## 8. SN74ABT16652 registered transceiver (TI SCBS215B, Jan 1997)
+
+Used only by the external-transceiver variant (`EXT_XCVR`, doc/design.md "External
+transceivers"). Page numbers are the datasheet's.
+
+- Two independent 8-bit groups per chip (pins `1xxx`, `2xxx`), each with its own A1–A8 /
+  B1–B8 ports and controls (p1, p4).
+- Controls per group (p1, function table p2):
+  - **OEAB** active **high**: drive the B port; **OEBA** active **low**: drive the A port.
+  - **SAB** / **SBA**: L = real-time data (from the other port), H = stored data (from the
+    register) on the B / A output.
+  - **CLKAB** / **CLKBA**: the A→B / B→A register loads on the rising edge, "regardless
+    of the select- or enable-control inputs" (p1): every rising edge loads.
+- Enabling both ports in real-time mode makes each output reinforce its input, a bus
+  hold (p1). The bridge never does this; the model flags it.
+- Power-up: OEBA pulled up, OEAB pulled down (p2), so both ports are high impedance.
+- Timing, SN74ABT16652, over temperature (p8, p9):
+
+| Parameter | Min | Max |
+|---|---|---|
+| f clock | | 125 MHz |
+| t_w, CLK high or low | 4.3 ns | |
+| t_su, A or B before CLK↑ | 3 ns | |
+| t_h, A or B after CLK↑ | 0 ns | |
+| CLK → B or A | 1.5 ns | 4.9 ns |
+| A or B → B or A | 1 ns | 4.6 ns |
+| SAB or SBA → B or A | 1 ns | 5 ns |
+| OEBA → A (enable / disable) | 1 ns | 5.3 ns / 4.9 ns |
+| OEAB → B (enable / disable) | 1 ns | 4.6 ns / 5.9 ns |
+
+The simulation model (`sim/models/sn74abt16652.sv`) uses the envelope 1 ns to 5.9 ns
+for every output change.
