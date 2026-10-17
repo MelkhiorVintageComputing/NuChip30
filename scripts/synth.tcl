@@ -26,6 +26,12 @@ set_msg_config -id {Synth 8-6901} -new_severity ERROR
 set fp [open $build/rtl.f r]
 set files [split [string trim [read $fp]] "\n"]
 close $fp
+# The Xilinx-only sources (rtl/xc7/), when the Makefile listed them.
+if {[file exists $build/xc7.f]} {
+    set fp [open $build/xc7.f r]
+    set files [concat $files [split [string trim [read $fp]] "\n"]]
+    close $fp
+}
 
 foreach f $files {
     if {[string length [string trim $f]] > 0} {
@@ -43,7 +49,7 @@ if {[file exists scripts/${top}.xdc]} {
 # A top with pads (nc30_top_fpga) is synthesised in context, so that its
 # three-state pins become I/O buffers; out of context Vivado turns them into logic
 # ([Synth 8-5799], a critical warning).
-if {[string match "*top_fpga*" $top]} {
+if {[string match "*top_*" $top]} {
     synth_design -top $top -part $part {*}$genargs
 } else {
     synth_design -top $top -part $part -mode out_of_context {*}$genargs

@@ -6,7 +6,7 @@
 #
 #   vivado -mode batch -source scripts/impl.tcl -tclargs <build> <top> <part>
 #
-# The core out of context. A top with pads (*top_fpga*) in context, as synth.tcl
+# The core out of context. A top with pads (*top_*) in context, as synth.tcl
 # does, so that its pins stay I/O buffers; with no board yet the placer chooses the
 # pins and there are no I/O delays, so the result is the logic's and the clocks'.
 
@@ -23,6 +23,12 @@ puts "NC30: implementing $top for $part"
 set fp [open $build/rtl.f r]
 set rtl [split [string trim [read $fp]] "\n"]
 close $fp
+# The Xilinx-only sources (rtl/xc7/), when the Makefile listed them.
+if {[file exists $build/xc7.f]} {
+    set fp [open $build/xc7.f r]
+    set rtl [concat $rtl [split [string trim [read $fp]] "\n"]]
+    close $fp
+}
 
 set_msg_config -id "Synth 8-6901" -new_severity ERROR
 
@@ -38,7 +44,7 @@ if {[file exists scripts/${top}.xdc]} {
     read_xdc scripts/nc30.xdc
 }
 
-if {[string match "*top_fpga*" $top]} {
+if {[string match "*top_*" $top]} {
     synth_design -top $top -part $part -flatten_hierarchy none {*}$genargs
 } else {
     synth_design -top $top -part $part -mode out_of_context -flatten_hierarchy none {*}$genargs
@@ -93,6 +99,9 @@ foreach clk [get_clocks] {
 puts "NC30: cells LUT [llength [get_cells -hier -filter {PRIMITIVE_GROUP == LUT}]] \
      FF [llength [get_cells -hier -filter {PRIMITIVE_GROUP == FLOP_LATCH}]] \
      (LUT cells, not slice LUTs: see impl_utilization.rpt)"
+# A top's own post-route measurements, if it has some, last: they may add
+# constraints of their own.
+if {[file exists scripts/${top}_post.tcl]} { source scripts/${top}_post.tcl }
 if {$fail} {
     puts "NC30: TIMING NOT MET"
     exit 1

@@ -43,8 +43,10 @@ SRCS := rtl/nc30_rst_sync.sv \
         rtl/nc30_cpu_slave.sv \
         rtl/nc30_cpu_master.sv \
         rtl/nc30_core.sv \
+        rtl/nc30_nubreset.sv \
         rtl/nc30_clkgen.sv \
         rtl/nc30_top_fpga.sv \
+        rtl/nc30_xcvr_io.sv \
         rtl/nc30_top_fpga_xcvr.sv
 
 RTL := $(PKGS) $(SRCS)
@@ -53,7 +55,7 @@ VLT := rtl/nc30.vlt
 IVFLAGS := -g2012 -Wall -Wno-timescale
 
 .PHONY: all help dirs lint lint-source lint-iverilog lint-verilator lint-yosys \
-        sim sim-ext sweep stress print-rtl check synth impl lint-quartus quartus lint-questa clean
+        sim sim-ext sim-xc7 sweep stress print-rtl check synth impl lint-quartus quartus lint-questa clean
 
 all: lint
 
@@ -144,8 +146,26 @@ MODELS := $(wildcard sim/models/*.sv)
 # EXT=1 builds the testbenches with NC30_EXT: the bridge is the external-
 # transceiver variant (EXT_XCVR = 1) behind the board of sim/tb/xcvr_board.svh.
 # Its builds and logs are named <tb>.ext.*.
+#
+# XC7=1 goes further: the bridge is the Xilinx top rtl/xc7/nc30_top_xc7_xcvr.sv,
+# its MMCMs, BUFGs and ODDR simulated with Xilinx's own models from the Vivado
+# installation. Builds and logs are <tb>.xc7.*; XC7_CPU_PERIOD is the 68030 clock
+# its MMCM is built for (the testbench is run at the same period).
 EXT ?= 0
-ifeq ($(EXT),1)
+XC7 ?= 0
+XC7_CPU_PERIOD ?= 40.0
+XILINX_VSRC ?= /opt/Xilinx/2025.2/Vivado/data/verilog/src
+XC7_SRCS := $(wildcard rtl/xc7/*.sv)
+XC7_SIMLIB := $(addprefix $(XILINX_VSRC)/unisims/,MMCME2_BASE.v MMCME2_ADV.v BUFG.v ODDR.v) \
+              $(XILINX_VSRC)/glbl.v
+ifeq ($(XC7),1)
+SIMDEFS := -DNC30_EXT -DNC30_XC7 -DXC7_CPU_PERIOD=$(XC7_CPU_PERIOD)
+SIMSUF  := .xc7
+SIMTAG  := (xc7)
+SIMXTRA := $(XC7_SRCS) $(XC7_SIMLIB)
+SIMTOPS := -s glbl
+PLUSARGS += +cpu_period=$(XC7_CPU_PERIOD)
+else ifeq ($(EXT),1)
 SIMDEFS := -DNC30_EXT
 SIMSUF  := .ext
 SIMTAG  := (ext)
@@ -160,8 +180,8 @@ EXT_TBS ?= cpu2nubus_tb nubus2cpu_tb stress_tb
 sim: dirs
 	@ok=1; for tb in $(TBS); do \
 	  b=$(BUILD)/$$tb$(SIMSUF); \
-	  iverilog $(IVFLAGS) $(SIMDEFS) -I sim/tb -I sim/models -o $$b.vvp -s $$tb \
-	      $(RTL) $(MODELS) sim/tb/$$tb.sv > $$b.build.log 2>&1 \
+	  iverilog $(IVFLAGS) $(SIMDEFS) -I sim/tb -I sim/models -o $$b.vvp -s $$tb $(SIMTOPS) \
+	      $(RTL) $(SIMXTRA) $(MODELS) sim/tb/$$tb.sv > $$b.build.log 2>&1 \
 	    || { echo "FAIL: $$tb $(SIMTAG) did not elaborate"; \
 	         grep -v $(NOTES) $$b.build.log; ok=0; continue; }; \
 	  vvp -n $$b.vvp $(PLUSARGS) > $$b.log 2>&1; \
@@ -176,6 +196,11 @@ sim: dirs
 
 sim-ext:
 	@$(MAKE) --no-print-directory sim EXT=1 TBS="$(EXT_TBS)"
+
+# The Xilinx top, simulated with the Vivado installation's models (not in check:
+# it needs Vivado installed).
+sim-xc7:
+	@$(MAKE) --no-print-directory sim XC7=1 TBS="$(EXT_TBS)"
 
 check: lint sim sim-ext
 	@echo "PASS: check"
@@ -213,7 +238,11 @@ sweep: dirs
 $(BUILD)/rtl.f: Makefile | dirs
 	@printf '%s\n' $(RTL) > $@
 
-synth: $(BUILD)/rtl.f
+# Vivado also reads the Xilinx-only sources (rtl/xc7/); Quartus and Questa do not.
+$(BUILD)/xc7.f: Makefile | dirs
+	@printf '%s\n' $(XC7_SRCS) > $@
+
+synth: $(BUILD)/rtl.f $(BUILD)/xc7.f
 	@set -o pipefail; scripts/vivado.sh -mode batch -nojournal -nolog \
 	    -source scripts/synth.tcl -tclargs $(BUILD) $(TOP) $(XPART) $(GENERICS) \
 	    > $(BUILD)/vivado_synth.log 2>&1 \
@@ -223,7 +252,7 @@ synth: $(BUILD)/rtl.f
 	    echo "FAIL: vivado critical warnings"; grep 'CRITICAL WARNING' $(BUILD)/vivado_synth.log | head; exit 1; fi
 	@echo "  vivado synth: ok"
 
-impl: $(BUILD)/rtl.f
+impl: $(BUILD)/rtl.f $(BUILD)/xc7.f
 	@set -o pipefail; scripts/vivado.sh -mode batch -nojournal -nolog \
 	    -source scripts/impl.tcl -tclargs $(BUILD) $(TOP) $(XPART) $(GENERICS) \
 	    > $(BUILD)/vivado_impl.log 2>&1 \

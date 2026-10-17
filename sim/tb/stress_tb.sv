@@ -230,8 +230,8 @@ module stress_tb;
     for (int m = 0; m < 4; m++)
       for (int x = 0; x < ((m < 2) ? 256 : 4096); x++)
         check(dev_byte(m, x) == sh[m][x], $sformatf("final m%0d+%0d: %h want %h", m, x, dev_byte(m, x), sh[m][x]));
-    check(!u_dut.u_nubus.u_slave.outstanding && !u_dut.u_nubus.u_master.pending &&
-          !u_dut.u_cpu_master.own, "bridge idle at the end");
+    check(!`DUT_CORE.u_nubus.u_slave.outstanding && !`DUT_CORE.u_nubus.u_master.pending &&
+          !`DUT_CORE.u_cpu_master.own, "bridge idle at the end");
 
     if (errors == 0 && bp_errors == 0 && cpu_errors == 0)
       $display("PASS stress_tb: seed %0d, %0d ops/master, %0d checks, %0d NuBus transactions, %0d CPU retries, CPU clock %0.1f ns",

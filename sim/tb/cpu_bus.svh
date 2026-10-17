@@ -10,7 +10,9 @@
 //
 // With NC30_EXT defined the bridge is the external-transceiver variant
 // (EXT_XCVR = 1): it reaches only A31-24, A1-0, AD31-24, AD23 and AD1-0, and
-// xcvr_board.svh puts the four 74ACT16651s of the board between the rest.
+// xcvr_board.svh puts the four 74ACT16651s of the board between the rest. With
+// NC30_XC7 as well, the bridge is the whole Xilinx top rtl/xc7/nc30_top_xc7_xcvr.sv
+// (xc7_dut.svh). `DUT_CORE names the nc30_core instance either way.
 //
 // Control lines are tri1, as the pull-ups on a real board make them; three-state
 // outputs of the core become drivers of these nets with their enables, open-
@@ -60,6 +62,14 @@ localparam bit DUT_EXT = 1'b0;
 logic        rst_n = 1'b0;
 int          cpu_errors = 0;          // 68030-side checks, below
 logic [3:0]  dut_id_n = 4'hF;          // slot $0: the main logic board
+
+`ifdef NC30_XC7
+// The Xilinx 7-series top with its MMCMs, simulated with Xilinx's models: it is
+// the NuBus clock and /RESET source (xc7_dut.svh).
+`define DUT_CORE u_dut.u_io.u_core
+`include "xc7_dut.svh"
+`else
+`define DUT_CORE u_dut
 
 logic [31:0] c_a_o, c_d_o;
 logic [2:0]  c_fc_o;
@@ -146,6 +156,8 @@ task automatic reset_dut;
   repeat (2) @(posedge nub_clk);
   bp_check = 1;
 endtask
+
+`endif
 
 // ---------------------------------------------------------------- 68030 checks
 

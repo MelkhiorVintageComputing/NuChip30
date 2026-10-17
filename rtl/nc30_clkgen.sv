@@ -43,24 +43,8 @@ module nc30_clkgen #(
 
   // The reset counter runs on the generated clock's rising edge, the NuBus
   // driving edge.
-  logic        req_sync;
-  logic [21:0] cnt;
-
-  localparam logic [21:0] POR = POR_CYCLES[21:0];
-  localparam logic [21:0] MIN = MIN_CYCLES[21:0];
-
-  nc30_sync #(.WIDTH(1), .RESET_VAL(1'b1)) u_req (
-      .clk(nub_clk_o), .rst_n(rst_n), .d(reset_req_n), .q(req_sync));
-
-  always_ff @(posedge nub_clk_o or negedge rst_n) begin
-    if (!rst_n) begin
-      cnt           <= POR;
-      nub_reset_n_o <= 1'b0;
-    end else begin
-      if (!req_sync && cnt < MIN) cnt <= MIN;
-      else if (cnt != '0)          cnt <= cnt - 22'd1;
-      nub_reset_n_o <= (cnt == '0) && req_sync;
-    end
-  end
+  nc30_nubreset #(.POR_CYCLES(POR_CYCLES), .MIN_CYCLES(MIN_CYCLES)) u_reset (
+      .clk(nub_clk_o), .rst_n(rst_n), .reset_req_n(reset_req_n),
+      .nub_reset_n_o(nub_reset_n_o));
 
 endmodule

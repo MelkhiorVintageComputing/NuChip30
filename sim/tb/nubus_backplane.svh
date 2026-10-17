@@ -12,11 +12,16 @@
 // and IEEE 3.1.1 rule (3) makes them determinate the cycle after release.
 
 // IEEE 3.2.1.1: 100 ns period, 75 ns unasserted (high), 25 ns asserted (low).
+// With NC30_XC7 the bridge under test is the clock source and drives nub_clk.
+`ifdef NC30_XC7
+wire  nub_clk;
+`else
 logic nub_clk = 1'b1;
 always begin
   #75 nub_clk = 1'b0;
   #25 nub_clk = 1'b1;
 end
+`endif
 
 tri   [31:0] ad_drv;
 tri   [1:0]  tm_drv;

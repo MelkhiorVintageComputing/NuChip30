@@ -236,7 +236,7 @@ module nubus2cpu_tb;
     join
     check(u_cpu.retries > k, "the CPU was retried during the card's locked tenure");
 
-    check(!u_dut.u_nubus.u_slave.outstanding, "no request left over before 7c");
+    check(!`DUT_CORE.u_nubus.u_slave.outstanding, "no request left over before 7c");
 
     // --- 7c. retry is not allowed past the first cycle of an RMC sequence: the
     //     card is told to try again later instead.
@@ -304,7 +304,7 @@ module nubus2cpu_tb;
       begin
         u_mD.xfer(32'h0000_0168, WR_WORD, 32'h2222_2222, rd, st, 0);
         check(st == nc30_pkg::ST_COMPLETE, $sformatf("7e: card write: %b", st));
-        wait (u_dut.u_nubus.ba_busy);
+        wait (`DUT_CORE.u_nubus.ba_busy);
         u_mD.attn(nc30_pkg::ATT_LOCK, 1);
         u_mD.xfer(32'h0000_0170, RD_BYTE, 32'h0, rd, st, 1);
         check(st == nc30_pkg::ST_COMPLETE && rd[7:0] == 8'h40,
@@ -316,7 +316,7 @@ module nubus2cpu_tb;
       begin
         @(negedge cpu_bgack_n);
         extra_bgack = 1'b1;
-        wait (u_dut.u_nubus.ba_busy);
+        wait (`DUT_CORE.u_nubus.ba_busy);
         #3000;
         extra_bgack = 1'b0;
       end
@@ -354,7 +354,7 @@ module nubus2cpu_tb;
     repeat (50) @(posedge nub_clk);
     check(host_word(32'h180) == 32'h3333_4444 && host_word(32'h040) != 32'h3333_4444,
           $sformatf("7g: the abandoned write landed at its address: %h", host_word(32'h180)));
-    check(!u_dut.u_nubus.u_slave.outstanding, "7g: nothing left in flight");
+    check(!`DUT_CORE.u_nubus.u_slave.outstanding, "7g: nothing left in flight");
 
     // --- 8. a resource-locked read-modify-write from the card: the processor
     //     bus stays with the bridge from the first access to the attention-null
@@ -382,8 +382,8 @@ module nubus2cpu_tb;
 
     // Nothing left in flight, the processor bus given back.
     repeat (10) @(posedge nub_clk);
-    check(!u_dut.u_nubus.u_slave.outstanding && !u_dut.u_nubus.u_master.pending &&
-          !u_dut.u_cpu_master.own && cpu_bgack_n === 1'b1 && cpu_halt_n === 1'b1,
+    check(!`DUT_CORE.u_nubus.u_slave.outstanding && !`DUT_CORE.u_nubus.u_master.pending &&
+          !`DUT_CORE.u_cpu_master.own && cpu_bgack_n === 1'b1 && cpu_halt_n === 1'b1,
           "bridge idle at the end");
     if (errors == 0 && bp_errors == 0 && cpu_errors == 0)
       $display("PASS nubus2cpu_tb: %0d checks, %0d NuBus transactions, CPU clock %0.1f ns",
