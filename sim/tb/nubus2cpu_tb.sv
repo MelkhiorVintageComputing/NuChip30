@@ -133,10 +133,34 @@ module nubus2cpu_tb;
       check(ram8.m.cycles - c0 == 2, $sformatf("ext: 8-bit port: %0d cycles, want 2", ram8.m.cycles - c0));
     end
 
-    // --- 3. a synchronous (STERM) memory
-    u_mD.xfer(32'h0300_0020, WR_WORD, 32'hCAFE_F00D, rd, st, 0);
+    // --- 3. a synchronous (STERM) memory, as the IIci/IIsi memory controller
+    //     answers (the asynchronous DSACK one of the IIcx and earlier is `ram`):
+    //     no wait states and several, every size, bus error, retry.
+    for (k = 0; k < 3; k++) begin
+      sram.m.waits_rt = (k == 0) ? 0 : (k == 1) ? 1 : 4;
+      u_mD.xfer(32'h0300_0020, WR_WORD, 32'hCAFE_F00D ^ k, rd, st, 0);
+      u_mD.xfer(32'h0300_0020, RD_WORD, 32'h0, rd, st, 0);
+      check(st == nc30_pkg::ST_COMPLETE && rd == (32'hCAFE_F00D ^ k),
+            $sformatf("STERM memory, %0d waits: %h", sram.m.waits_rt, rd));
+      u_mD.xfer(32'h0300_0026, WR_BYTE, {4{8'h5A + k[7:0]}}, rd, st, 0);   // byte 2
+      u_mD.xfer(32'h0300_0023, WR_WORD, 32'hBEEF_0000, rd, st, 0);         // halfword 1
+      u_mD.xfer(32'h0300_0024, RD_WORD, 32'h0, rd, st, 0);
+      check(st == nc30_pkg::ST_COMPLETE && rd[23:16] == 8'h5A + k[7:0],
+            $sformatf("STERM byte write, %0d waits: %h", sram.m.waits_rt, rd));
+      u_mD.xfer(32'h0300_0022, RD_BYTE, 32'h0, rd, st, 0);                  // byte 2 of $20
+      check(st == nc30_pkg::ST_COMPLETE && rd[23:16] == 8'hEF,
+            $sformatf("STERM halfword write, byte read, %0d waits: %h", sram.m.waits_rt, rd));
+    end
+    sram.m.waits_rt = 0;
+    sram.m.berr_rt = 1;
     u_mD.xfer(32'h0300_0020, RD_WORD, 32'h0, rd, st, 0);
-    check(st == nc30_pkg::ST_COMPLETE && rd == 32'hCAFE_F00D, $sformatf("STERM memory: %h", rd));
+    sram.m.berr_rt = 0;
+    check(st == nc30_pkg::ST_ERROR, $sformatf("STERM memory BERR: status %b", st));
+    sram.m.retry_rt = 1;
+    u_mD.xfer(32'h0300_0028, WR_WORD, 32'h0246_8ACE, rd, st, 0);
+    u_mD.xfer(32'h0300_0028, RD_WORD, 32'h0, rd, st, 0);
+    check(st == nc30_pkg::ST_COMPLETE && rd == 32'h0246_8ACE,
+          $sformatf("STERM memory retry: %b %h", st, rd));
 
     // --- 4. ROM through its NuBus alias (DCDMF table 7-3)
     u_mD.xfer(32'hF080_0010, RD_WORD, 32'h0, rd, st, 0);

@@ -60,6 +60,10 @@ the constraints (phase 7).
   after the address, a write's DS one clock after AS). It latches data on the falling
   edge after the termination, as the 68030 does, so DSACK and STERM slaves both work.
   It smears write data like a 68030 (UM table 7-5) and does dynamic bus sizing.
+  Either termination is taken as it comes, with no configuration: the memory
+  controller of the IIcx and earlier answers with DSACK, that of the IIci, IIsi and
+  later with STERM (`nubus2cpu_tb` 1 and 3: both, every size, wait states, bus error,
+  retry; in both builds).
 
 ## FPGA top level
 
