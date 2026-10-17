@@ -133,7 +133,7 @@ module nc30_core #(
   logic        s_halt_n;
   logic        cpu_attached, rdel;
 
-  nc30_cpu_slave #(.EXT_XCVR(EXT_XCVR)) u_cpu_slave (
+  nc30_cpu_slave u_cpu_slave (
       .clk(clk_cpu), .rst_n(rst_cpu_n),
       .a_i(a_i), .fc_i(fc_i), .siz_i(siz_i), .rw_i(rw_i), .as_n_i(as_n_i), .ds_n_i(ds_n_i),
       .rmc_n_i(rmc_n_i), .d_i(d_i), .d_o(s_d_o), .d_oe(s_d_oe),

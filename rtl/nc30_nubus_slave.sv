@@ -78,7 +78,6 @@ module nc30_nubus_slave #(
 
     // external transceivers (EXT_XCVR)
     input  logic        ba_busy,       // a CPU read's answer is still in the register
-    output logic        kept_o,        // the processor bus is kept for a locked tenure
     output logic        acap_en,       // capture window for the card's address
     output logic        dcap_en        // capture window for a card write's data
 );
@@ -338,7 +337,5 @@ module nc30_nubus_slave #(
       dcap_en     <= dcap_nxt;
     end
   end
-
-  assign kept_o = kept;
 
 endmodule

@@ -46,19 +46,19 @@
 // the NuBus side opens the resource-locked tenure (DCDMF p104). When RMC is seen
 // negated between cycles the tenure is closed, before anything else.
 //
-// External transceivers (EXT_XCVR = 1, doc/design.md "External transceivers"):
-// D31-0 and A23-2 do not reach the FPGA. x_clkab_a loads the CPU's address into
+// External transceivers (nc30_core with EXT_XCVR = 1, doc/design.md "External
+// transceivers"): D31-0 and A23-2 do not reach the FPGA. x_clkab_a loads the CPU's address into
 // the address transceivers when the cycle is latched; d_oe enables the data
 // transceivers' stored B->A path onto D31-0 for a read's answer. A write's data
 // go to NuBus in real time from the CPU's pins, so the NuBus master starts a
-// write only while the CPU is in the cycle (attached), and a re-run write is
-// picked up again only once its DS says the data are on the bus. rdel toggles each
-// time the answer of a NuBus read has been taken (or dropped), freeing the data
+// write only while the CPU is in the cycle (attached). A re-run write is picked
+// up at its AS, before its data are on the bus (S2; DS in S3, UM 7.3.2 p7-42):
+// the NuBus side sees attached through a synchroniser and drives the data only in
+// the cycle after its start cycle, hundreds of ns later. rdel toggles each time
+// the answer of a NuBus read has been taken (or dropped), freeing the data
 // transceivers' B->A register.
 
-module nc30_cpu_slave #(
-    parameter bit EXT_XCVR = 1'b0
-) (
+module nc30_cpu_slave (
     input  logic        clk,
     input  logic        rst_n,
 
@@ -289,9 +289,7 @@ module nc30_cpu_slave #(
       end
 
       C_RETRIED: begin
-        if (same_cycle && EXT_XCVR && !rw_q && ds_n_i) begin
-          // a write's data are on the pins once DS is asserted: wait for it
-        end else if (same_cycle) begin
+        if (same_cycle) begin
           dsack_oe_nxt = 1'b1;                        // the same cycle again
           dsack_nxt    = 2'b11;
           ciin_nxt     = 1'b0;

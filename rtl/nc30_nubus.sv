@@ -112,7 +112,7 @@ module nc30_nubus #(
   logic        m_rqst;
   logic [3:0]  m_arb;
   logic        m_x_oe_a, m_x_oe_d, m_rcap_en, m_rd_cap;
-  logic        sl_kept, sl_acap_en, sl_dcap_en;
+  logic        sl_acap_en, sl_dcap_en;
   logic        ba_busy, rdel_q;
 
   nc30_nubus_master #(.EXT_XCVR(EXT_XCVR)) u_master (
@@ -125,7 +125,7 @@ module nc30_nubus #(
       .req(mreq), .req_unlock(mreq_unlock), .req_lock(mreq_lock), .req_addr(mreq_addr),
       .req_tm(mreq_tm), .req_wdata(mreq_wdata),
       .done(mdone), .rsp_status(mrsp_status), .rsp_rdata(mrsp_rdata),
-      .cpu_attached(cpu_attached), .kept(sl_kept), .x_oe_a(m_x_oe_a), .x_oe_d(m_x_oe_d),
+      .cpu_attached(cpu_attached), .x_oe_a(m_x_oe_a), .x_oe_d(m_x_oe_d),
       .x_sab_d(x_sab_d), .rcap_en(m_rcap_en), .rd_cap(m_rd_cap));
 
   logic [31:0] sl_ad;
@@ -141,7 +141,7 @@ module nc30_nubus #(
       .req(sreq), .req_release(sreq_release), .req_lock(sreq_lock), .req_addr(sreq_addr),
       .req_size(sreq_size), .req_rw(sreq_rw), .req_wdata(sreq_wdata),
       .done(sdone), .rsp_status(srsp_status), .rsp_rdata(srsp_rdata),
-      .ba_busy(ba_busy), .kept_o(sl_kept), .acap_en(sl_acap_en), .dcap_en(sl_dcap_en));
+      .ba_busy(ba_busy), .acap_en(sl_acap_en), .dcap_en(sl_dcap_en));
 
   logic       t_ack;
   logic [1:0] t_tm;

@@ -259,6 +259,79 @@ module nubus2cpu_tb;
     check(u_cpu.retries == k + 1 && u_s9.count == c0 + 1,
           $sformatf("late re-run: %0d retries, %0d NuBus writes", u_cpu.retries - k, u_s9.count - c0));
 
+    // --- 7e. a CPU read is retried, and its NuBus answer is back while another
+    //     processor-bus master keeps the CPU from running it again; then a card
+    //     opens a resource-locked tenure on host memory. Its first access must
+    //     wait until the CPU has taken its answer: once the bridge keeps the
+    //     processor bus for the tenure the CPU could not take it, and in the
+    //     external-transceiver variant the answer sits in the transceiver
+    //     register the card's write needs (nc30_nubus_slave, ba_busy).
+    u_s9.waits = 10;
+    {u_s9.mem[5][3], u_s9.mem[5][2], u_s9.mem[5][1], u_s9.mem[5][0]} = 32'h7766_5544;
+    ram.m.mem[12'h170] = 8'h40;
+    k = u_cpu.retries;
+    fork
+      begin
+        got = '0;
+        u_cpu.access(32'hF900_0014, 4, 1, got, res);
+        check(res == R_OK && got == 32'h4455_6677,
+              $sformatf("7e: CPU's retried read: %h (%s)", got, u_cpu.log));
+      end
+      begin
+        u_mD.xfer(32'h0000_0168, WR_WORD, 32'h2222_2222, rd, st, 0);
+        check(st == nc30_pkg::ST_COMPLETE, $sformatf("7e: card write: %b", st));
+        wait (u_dut.u_nubus.ba_busy);
+        u_mD.attn(nc30_pkg::ATT_LOCK, 1);
+        u_mD.xfer(32'h0000_0170, RD_BYTE, 32'h0, rd, st, 1);
+        check(st == nc30_pkg::ST_COMPLETE && rd[7:0] == 8'h40,
+              $sformatf("7e: locked read: %b %h", st, rd));
+        u_mD.xfer(32'h0000_0170, WR_BYTE, 32'h4141_4141, rd, st, 1);
+        check(st == nc30_pkg::ST_COMPLETE, $sformatf("7e: locked write: %b", st));
+        u_mD.attn(nc30_pkg::ATT_NULL, 0);
+      end
+      begin
+        @(negedge cpu_bgack_n);
+        extra_bgack = 1'b1;
+        wait (u_dut.u_nubus.ba_busy);
+        #3000;
+        extra_bgack = 1'b0;
+      end
+    join
+    check(u_cpu.retries > k && ram.m.mem[12'h170] == 8'h41,
+          $sformatf("7e: %0d retries, locked write %h", u_cpu.retries - k, ram.m.mem[12'h170]));
+
+    // --- 7f. the CPU abandons a NuBus read (as after a bus timer's BERR); the
+    //     answer that comes later is dropped and must not hold card accesses back.
+    u_s9.waits = 60;
+    k = u_cpu.watchdog;
+    u_cpu.watchdog = 50;
+    got = '0;
+    u_cpu.access(32'hF900_0018, 4, 1, got, res);
+    u_cpu.watchdog = k;
+    check(res == R_NORESP, "7f: abandoned read");
+    repeat (80) @(posedge nub_clk);
+    u_mD.xfer(32'h0000_0178, WR_WORD, 32'h5555_6666, rd, st, 0);
+    check(st == nc30_pkg::ST_COMPLETE && host_word(32'h178) == 32'h5555_6666,
+          $sformatf("7f: card write after the abandoned read: %b", st));
+
+    // --- 7g. a card's write the slave gives up on (the processor bus is held by
+    //     someone else past SLAVE_LIMIT) is still done later -- at its own
+    //     address, although other NuBus transactions run in the meantime.
+    u_s9.waits = 0;
+    ram.m.mem[12'h180] = 8'h00; ram.m.mem[12'h181] = 8'h00;
+    ram.m.mem[12'h182] = 8'h00; ram.m.mem[12'h183] = 8'h00;
+    extra_bgack = 1'b1;
+    u_mD.xfer(32'h0000_0180, WR_WORD, 32'h3333_4444, rd, st, 0);
+    check(st == nc30_pkg::ST_TRYAGAIN, $sformatf("7g: given up on: %b", st));
+    u_mD.xfer(32'hF900_0040, WR_WORD, 32'h0102_0304, rd, st, 0);
+    check(st == nc30_pkg::ST_COMPLETE, $sformatf("7g: card to card meanwhile: %b", st));
+    u_mD.xfer(32'hF900_0044, RD_WORD, 32'h0, rd, st, 0);
+    extra_bgack = 1'b0;
+    repeat (50) @(posedge nub_clk);
+    check(host_word(32'h180) == 32'h3333_4444 && host_word(32'h040) != 32'h3333_4444,
+          $sformatf("7g: the abandoned write landed at its address: %h", host_word(32'h180)));
+    check(!u_dut.u_nubus.u_slave.outstanding, "7g: nothing left in flight");
+
     // --- 8. a resource-locked read-modify-write from the card: the processor
     //     bus stays with the bridge from the first access to the attention-null
     //     (DCDMF p104); a CPU access in the middle waits.

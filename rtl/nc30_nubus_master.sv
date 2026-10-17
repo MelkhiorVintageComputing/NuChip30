@@ -41,14 +41,15 @@
 // transceivers in a write's data cycles, with x_sab_d = 0 so that they pass the
 // CPU's D31-0 through in real time. A read's ack-cycle data are loaded into the
 // data transceivers' B->A register by the capture window rcap_en (every sample
-// edge from cycle 2 to the ack cycle); rd_cap pulses when that has happened. Two
-// conditions hold a request back, and withdraw from arbitration if they fall
-// while contending:
-//   a write starts only while the CPU is attached to it (cpu_attached), since its
-//     data come straight from the CPU's pins;
-//   a read starts only while no card holds a resource-locked tenure with the
-//     processor bus kept (kept): its data stay in the transceiver register until
-//     the CPU takes them, which it cannot do while the bus is kept.
+// edge from cycle 2 to the ack cycle); rd_cap says that has happened. A write
+// starts only while the CPU is attached to it (cpu_attached), since its data come
+// straight from the CPU's pins; if that falls while contending (a card's access
+// made the CPU let go of the cycle) the master withdraws from arbitration.
+//
+// Nothing holds a read back while a card keeps the processor bus for a
+// resource-locked tenure, although the CPU could not take the answer then: the
+// card holds NuBus locked for the whole tenure ("bus locking always accompanies
+// resource locking", IEEE appendix A1 p63), so no read of ours can run in it.
 
 module nc30_nubus_master #(
     parameter bit EXT_XCVR = 1'b0
@@ -93,7 +94,6 @@ module nc30_nubus_master #(
 
     // external transceivers (EXT_XCVR)
     input  logic        cpu_attached,   // the CPU is in the cycle (synchronised)
-    input  logic        kept,           // nc30_nubus_slave keeps the processor bus
     output logic        x_oe_a,         // address transceivers drive AD23-2
     output logic        x_oe_d,         // data transceivers drive AD31-0
     output logic        x_sab_d,        // 0: real-time A->B on the data transceivers
@@ -131,15 +131,14 @@ module nc30_nubus_master #(
   logic        capture;
   logic        x_oe_a_nxt, x_oe_d_nxt;
 
-  // EXT_XCVR: may this request start now? Unlock and attention-only work never
-  // waits.
+  // EXT_XCVR: may this request start now? Only a write waits, for the CPU.
   // The last load was the ack cycle's: whoever decides at this rising edge must
   // already count the register as taken, so this is not registered.
   assign rd_cap = capture & (req_tm[1] != nc30_pkg::TM1_WRITE);
 
   logic        ready;
-  assign ready = !EXT_XCVR || req_unlock ||
-                 ((req_tm[1] == nc30_pkg::TM1_WRITE) ? cpu_attached : !kept);
+  assign ready = !EXT_XCVR || req_unlock || (req_tm[1] != nc30_pkg::TM1_WRITE) ||
+                 cpu_attached;
 
   // Falling-edge arbitration state.
   logic [1:0]  cnt;                    // sample edges until the contest settles
