@@ -354,35 +354,54 @@ these rules and against the DCDMF examples.
 
 ---
 
-## 8. SN74ABT16652 registered transceiver (TI SCBS215B, Jan 1997)
+## 8. TI 16-bit registered transceivers: 74ACT16651 (used) and SN74ABT16652
 
 Used only by the external-transceiver variant (`EXT_XCVR`, doc/design.md "External
-transceivers"). Page numbers are the datasheet's.
+transceivers"). Datasheets: `Inputs/doc/74act16651.pdf` (SCAS449A, Apr 1996, marked
+*Product Preview*: design goals) and `Inputs/doc/sn74abt16652.pdf` (SCBS215B, Jan 1997).
+Page numbers are the datasheets'.
 
+**Why the '651.** NuBus `/AD` is active low and the 68030 buses active high; the bridge
+used to invert inside the FPGA (`ad_n_o = ~ad`), but in this variant address and data
+never pass through it. The 74ACT16651 has "inverting data paths" (p1); the '16652 does
+not. Apple's example cards do the same: the NuBus Test Card's "four NuBus address/data
+buffers (74ALS651's)" (DCDMF ch.10 p225), a second card's "NuBus transceivers
+(ALS651's)" (p234), and a third's 74LS640-1 transceivers "that invert each bit" (p239).
+
+Both parts (function tables p2, identical):
 - Two independent 8-bit groups per chip (pins `1xxx`, `2xxx`), each with its own A1–A8 /
-  B1–B8 ports and controls (p1, p4).
-- Controls per group (p1, function table p2):
-  - **OEAB** active **high**: drive the B port; **OEBA** active **low**: drive the A port.
-  - **SAB** / **SBA**: L = real-time data (from the other port), H = stored data (from the
-    register) on the B / A output.
-  - **CLKAB** / **CLKBA**: the A→B / B→A register loads on the rising edge, "regardless
-    of the select- or enable-control inputs" (p1): every rising edge loads.
+  B1–B8 ports and controls.
+- **OEAB** active **high**: drive the B port. **OEBA** active **low**: drive the A port.
+- **SAB** / **SBA**: L = real-time data (from the other port), H = stored data (from the
+  register) on the B / A output.
+- **CLKAB** / **CLKBA**: the A→B / B→A register loads on the rising edge, "regardless
+  of the levels on the select-control or output-enable inputs" (p2): every rising edge
+  loads. The '651 table writes "L" where the '652 writes "H or L" for a clock that is
+  not rising; both describe D-type flip-flops (p1), and the model treats them alike.
+- The '651 inverts both outputs, real-time and stored: B = ¬(SAB ? reg : A). The
+  register holds the input as it was (logic diagram p5).
 - Enabling both ports in real-time mode makes each output reinforce its input, a bus
-  hold (p1). The bridge never does this; the model flags it.
-- Power-up: OEBA pulled up, OEAB pulled down (p2), so both ports are high impedance.
-- Timing, SN74ABT16652, over temperature (p8, p9):
+  hold (p2). The bridge never does this; the model flags it.
+- Power-up ('652 p2; same pins on the '651): OEBA pulled up, OEAB pulled down, both ports
+  high impedance.
 
-| Parameter | Min | Max |
+| Parameter | 74ACT16651 (p7–8) | SN74ABT16652 (p8–9) |
 |---|---|---|
-| f clock | | 125 MHz |
-| t_w, CLK high or low | 4.3 ns | |
-| t_su, A or B before CLK↑ | 3 ns | |
-| t_h, A or B after CLK↑ | 0 ns | |
-| CLK → B or A | 1.5 ns | 4.9 ns |
-| A or B → B or A | 1 ns | 4.6 ns |
-| SAB or SBA → B or A | 1 ns | 5 ns |
-| OEBA → A (enable / disable) | 1 ns | 5.3 ns / 4.9 ns |
-| OEAB → B (enable / disable) | 1 ns | 4.6 ns / 5.9 ns |
+| f clock max | 90 MHz | 125 MHz |
+| t_w, CLK high or low, min | 5.5 ns | 4.3 ns |
+| t_su, data before CLK↑, min | 5.3 ns | 3 ns |
+| t_h, data after CLK↑, min | 1 ns | 0 ns |
+| A or B → B or A | 3–11.9 ns | 1–4.6 ns |
+| CLK → B or A | 5.4–13.7 ns | 1.5–4.9 ns |
+| SAB or SBA → B or A | 4.6–17.8 ns | 1–5 ns |
+| OEBA → A, enable / disable | 3.2–13.9 / 4.9–10.8 ns | 1–5.3 / 1.5–4.9 ns |
+| OEAB → B, enable / disable | 4.9–13.5 / 4.3–11.6 ns | 1–4.6 / 1.5–5.9 ns |
+| I_OL | 24 mA at 0.44 V | 64 mA at 0.55 V |
 
-The simulation model (`sim/models/sn74abt16652.sv`) uses the envelope 1 ns to 5.9 ns
-for every output change.
+The simulation model (`sim/models/ti_xcvr16.sv`) uses one envelope per part for every
+output change: 3–17.8 ns ('651), 1–5.9 ns ('652).
+
+**NuBus drive.** IEEE table 6 (p48) asks of an Address/Data driver I_OL ≥ 24 mA at
+0.5 V and I_OH ≥ 1.6 mA at 3.2 V, which the '651 meets, and a transient pull-down of
+80 mA for one t_PD; the '651 datasheet gives only 75 mA at 1.65 V (p7, test
+conditions). A board-level point to check against the backplane load.
