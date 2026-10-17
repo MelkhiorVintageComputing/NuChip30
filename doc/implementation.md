@@ -119,3 +119,37 @@ IIcx's, has no such limit. Ways to close it, none taken yet:
 - an external gate making CLKAB of the data pair from the 68030's CLK and an enable
   from the FPGA, set up half a clock earlier.
 The other controls are timed against 25 ns or more and are comfortable.
+
+## Spartan-7 xc7s6csga225-1, `nc30_top_xc7_xcvr` (MMCM clocking), routed (2026-10-17)
+
+`make impl TOP=nc30_top_xc7_xcvr XPART=xc7s6csga225-1 [GENERICS=CPU_PERIOD_NS=20.0]`.
+Oscillator at 40 MHz. The pins are placer-chosen, with clock inputs on MRCC/SRCC P
+pins (`clk_cpu` F4, IO_L11P_T1_SRCC_34; `clk_osc` N12, IO_L14P_T2_SRCC_14).
+
+| 68030 clock | Slice LUTs | Registers | IOB | BUFG | MMCM | Routed WNS |
+|---|---|---|---|---|---|---|
+| 25 MHz (40 ns) | 367 | 244 | 70 | 3 | 2 of 2 | CPU +14.2 ns, NuBus +20.6 ns |
+| 50 MHz (20 ns) | 368 | 244 | 70 | 3 | 2 of 2 | CPU +4.2 ns, NuBus +15.1 ns |
+
+All hold slacks are ≥ +0.12 ns. There are no critical warnings.
+
+`scripts/nc30_top_xc7_xcvr_post.tcl` reports, after routing (slow / fast corner):
+
+| Output | Measured from | 25 MHz | 50 MHz |
+|---|---|---|---|
+| `x_clkab_d` | 68030 CLK pin, falling edge | 2.70 / 0.74 ns (limit 7 ns) | 2.71 / 0.74 ns (limit 5 ns) |
+| `x_clkab_a` | CLK pin | 5.98 / 1.84 ns | 5.98 / 1.84 ns |
+| `x_oeba_d_n`, `x_oeba_a_n` | CLK pin | 8.29, 7.86 / 2.4, 2.6 ns | 7.55, 7.76 / 2.4, 2.6 ns |
+| `/CLK` pin | internal NuBus clock | 10.19 / 3.23 ns | same |
+| `x_clkba_d`, `x_clkba_a` | `/CLK` pin, falling edge | 3.59, 3.73 / 1.2 ns | 3.70, 3.63 / 1.2 ns |
+| `x_oeab_d`, `x_oeab_a`, `x_sab_d` | `/CLK` pin, rising edge | 3.96, 3.00, 3.35 / 1.1–1.4 ns | 4.14, 2.85, 3.04 / 1.0–1.4 ns |
+| `/START`, `/ACK`, `/TM0`, `/AD24`, `/RQST` | `/CLK` pin, rising edge | 3.1, 3.3, 5.0, 4.0, 3.3 / 0.6–1.1 ns | 3.1, 3.4, 4.9, 3.8, 2.7 / 0.5–1.3 ns |
+
+So `x_clkab_d` now meets EC #30 less the '651's hold at 50 MHz, with 2.3 ns left for
+the board trace (it was 8.65 ns without the MMCM). The NuBus-side outputs follow the
+`/CLK` edges at the pins by a few ns.
+
+Simulation of the same top with Xilinx's models (`make sim-xc7`, and with
+`XC7_CPU_PERIOD=20.0`): `cpu2nubus_tb`, `nubus2cpu_tb` and `stress_tb` pass at 25 and
+50 MHz. Both MMCMs lock at 5.6 µs, `/CLK` is 100 ns with 75 ns high, and the core's
+`clk_cpu` rises with the 68030's CLK pin.

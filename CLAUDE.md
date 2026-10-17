@@ -12,7 +12,9 @@ in the Macintosh IIci (DCDMF ch.1): it is the *host* side of NuBus.
 - Optional `/CLK` and `/RESET` generation in a separate module.
 - A second build (`EXT_XCVR = 1`, top `nc30_top_fpga_xcvr`) in which four inverting
   74ACT16651 transceivers carry A23–2 and D31–0 to `/AD`, and the FPGA only steers
-  them (doc/design.md "External transceivers").
+  them (doc/design.md "External transceivers"). Its Xilinx 7-series top
+  `rtl/xc7/nc30_top_xc7_xcvr.sv` deskews the 68030 clock with an MMCM and makes the
+  NuBus clock with a second one; `rtl/xc7/` is vendor-only, outside `make lint`.
 
 Short-term target: FPGA, Artix-7 first.
 
@@ -72,6 +74,8 @@ falling edge samples). Nothing crosses except through `nc30_sync` or `nc30_hs`.
 make lint          # source rules + iverilog + Verilator + yosys
 make sim           # every testbench (TBS="x_tb" for one)
 make sim-ext       # the end-to-end testbenches on the external-transceiver variant
+make sim-xc7       # ... on the Xilinx top, with Vivado's MMCM/BUFG/ODDR models
+                   # (XC7_CPU_PERIOD=20.0 for 50 MHz; not in check: needs Vivado)
 make check         # the gate: lint + sim + sim-ext
 make sweep         # end-to-end testbenches at every 68030 clock grade
 make stress        # random concurrent traffic, 8 seeds x 4 clocks

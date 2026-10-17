@@ -156,7 +156,8 @@ before the toggle or level that announces it crosses.
   trace must therefore be under 5 ns at 50 MHz. The testbench board uses 4 ns. DSACK
   ports hold their data until DS negates, half a clock later. Measured on a Spartan-7
   xc7s6-1 (doc/implementation.md): 8.65 ns at the slow corner even with the
-  flip-flop in the IOB, so this needs a deskewing PLL or an external gate.
+  flip-flop in the IOB, so this needs a deskewing PLL or an external gate. The
+  Xilinx top below deskews `clk_cpu` with an MMCM and gets 2.7 ns.
 - **CPU reads:** `x_oeba_d_n` is enabled with DSACK, and the '651's enable delay
   (≤ 13.9 ns) plus the FPGA's output delay must fit before the 68030 latches the data
   one and a half clocks later (30 ns at 50 MHz).
@@ -166,6 +167,38 @@ before the toggle or level that announces it crosses.
 - **Drive:** the '651 meets IEEE table 6's DC drive (24 mA); its transient
   pull-down is characterised only as 75 mA at 1.65 V against the 80 mA asked
   (doc/spec.md §8).
+
+### Xilinx 7-series top (`rtl/xc7/nc30_top_xc7_xcvr.sv`)
+
+A vendor top for the external-transceiver variant, with MMCM clocking. It sits outside
+the portable source list, because iverilog, Verilator and yosys don't know the
+primitives. Vivado builds it, and `make sim-xc7` runs the end-to-end testbenches
+through it with Xilinx's own MMCM, BUFG and ODDR models. The core, the pads and the
+transceiver controls are `nc30_xcvr_io`, which it shares with the portable
+`nc30_top_fpga_xcvr`.
+
+- **`clk_cpu` through MMCM 1, zero-delay feedback** (CLKFBOUT → BUFG → CLKFBIN):
+  the core's CPU domain is aligned with the 68030's CLK pin instead of lagging it by
+  the input buffer and global buffer, about 5 ns on a Spartan-7 -1. That is what
+  `x_clkab_d` needed (board timing above): its clock-to-pad drops from 8.65 ns to
+  2.7 ns. VCO = 1 GHz, so the multiplier and the divider are both the CPU period in
+  ns (`CPU_PERIOD_NS`, any 68030 grade).
+- **The NuBus clock from an oscillator through MMCM 2:** 40 MHz × 20 = 800 MHz,
+  ÷ 80 with a duty cycle of 0.75, giving 100 ns with 75 ns high (IEEE 3.2.1.1).
+  An MMCM output counts each phase in 6 bits, at most 64 VCO periods, so 1 GHz ÷ 100
+  cannot make 75/25: it gave 11/25 ns. The multiplier is `OSC_PERIOD_NS × 0.8`, so
+  other oscillators work too. An ODDR (D1 = 1, D2 = 0) puts the same waveform on the
+  `/CLK` pin. The bridge is the backplane's clock and `/RESET` source.
+- **Reset:** the core and `/RESET` are held until both MMCMs have locked, then
+  `/RESET` follows `nc30_nubreset` (the power-on stretch and the 68030's RESET),
+  the reset half of `nc30_clkgen`.
+- **The internal NuBus clock leads `/CLK` at the pin** by the ODDR and output buffer
+  delay: 3.2 to 10.2 ns. Its outputs have their own output delay, so they change 0.5
+  to 5 ns after the `/CLK` rising edge at the pins, and the transceiver clocks 1.2 to
+  3.7 ns after the falling edge (doc/implementation.md). The bridge samples its
+  inputs up to 10 ns before the backplane's sample edge, against data that NuBus
+  makes valid well before it.
+- It uses both MMCMs of an xc7s6.
 
 ## Decisions
 
@@ -240,6 +273,7 @@ never lands on a later cycle (`cpu2nubus_tb` test 10).
 | `stress_tb` | the CPU and two card masters at once, random sizes/offsets/targets, TAS and card locked RMW, against shadow memories; final memory sweep |
 | `clkgen_tb` | `/CLK` period and 75/25 shape, power-on and stretched `/RESET` |
 | `sn74abt16652_tb`, `sn74act16651_tb` | the transceiver models against their datasheets: function table, delays, setup/hold, pulse width |
+| `make sim-xc7` | the same three on the Xilinx top (`NC30_XC7`), with Xilinx's MMCM, BUFG and ODDR models: the bridge is the NuBus clock and `/RESET` source |
 | `make sim-ext` | `cpu2nubus_tb`, `nubus2cpu_tb`, `stress_tb` on the external-transceiver variant (`NC30_EXT`), the four '651 models between the bridge and the buses, outputs going X inside their switching windows |
 
 `make sweep` runs the two end-to-end testbenches at 16, 20, 25, 33 and 50 MHz and two
