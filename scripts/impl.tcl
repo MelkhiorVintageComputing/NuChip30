@@ -46,6 +46,31 @@ if {[string match "*top_fpga*" $top]} {
 if {[file exists scripts/${top}.tcl]} { source scripts/${top}.tcl }
 opt_design
 place_design
+
+# 7-series: a single-ended clock input must be on the P side of an MRCC or SRCC
+# pair (the only pin of the pair with a dedicated route to the clock buffers).
+# Checked on every primary clock whose source is an input pin, whether the placer
+# chose the pin or a board's XDC did.
+set ckfail 0
+foreach clk [get_clocks -quiet] {
+    foreach port [get_ports -quiet [get_property SOURCE_PINS $clk]] {
+        # Only a pin the clock comes in through: an input buffer behind it (with
+        # USE_CLKGEN, nub_clk is declared a clock but is an output).
+        set ibuf [get_cells -quiet -of [get_nets -quiet -of $port] \
+                      -filter {REF_NAME =~ IBUF* || REF_NAME =~ IOBUF*}]
+        if {[llength $ibuf] == 0} { continue }
+        set pin [get_property PACKAGE_PIN $port]
+        if {$pin eq ""} { continue }
+        set func [get_property PIN_FUNC [get_package_pins $pin]]
+        if {[regexp {_L[0-9]+P_.*_(MRCC|SRCC)_} $func]} {
+            puts "NC30: clock input $port on $pin ($func)"
+        } else {
+            puts "NC30: clock input $port on $pin ($func) is not the P side of an MRCC/SRCC pair"
+            set ckfail 1
+        }
+    }
+}
+if {$ckfail} { puts "NC30: CLOCK PIN RULE BROKEN"; exit 1 }
 phys_opt_design
 route_design
 

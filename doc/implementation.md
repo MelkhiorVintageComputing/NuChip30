@@ -78,7 +78,17 @@ LVCMOS33, and the transceiver controls are FAST slew, 16 mA
 | Variant | Slice LUTs | Registers | Bonded IOB | Routed WNS |
 |---|---|---|---|---|
 | `USE_CLKGEN=0` | 334 (9 %) | 219 | 68 of 100 | `clk_cpu` +6.5 ns (50 MHz), `nub_clk` +15.4 ns |
-| `USE_CLKGEN=1` | 369 (10 %) | 248 | 70 of 100 | `clk_cpu` +7.5 ns, `nub_gen` +15.5 ns, `clk40` +23.6 ns |
+| `USE_CLKGEN=1` | 369 (10 %) | 248 | 70 of 100 | `clk_cpu` +4.9 ns, `nub_gen` +15.9 ns, `clk40` +23.6 ns |
+
+The `clk_cpu` slack of the `USE_CLKGEN=1` run moves between +4.9 and +7.5 ns from run
+to run, as the placer picks different pins. Every clock input sits on the P side of
+an MRCC or SRCC pair, the 7-series rule for a single-ended clock; `impl.tcl` checks
+this after placement and fails otherwise:
+
+| Variant | Clock inputs |
+|---|---|
+| `USE_CLKGEN=0` | `clk_cpu` R13 (IO_L12P_T1_MRCC_14), `nub_clk` P14 (IO_L11P_T1_SRCC_14) |
+| `USE_CLKGEN=1` | `clk_cpu` N12 (IO_L14P_T2_SRCC_14), `clk40` P14 (IO_L11P_T1_SRCC_14) |
 
 All hold slacks are ≥ +0.12 ns. There are no critical warnings. The only checks
 left unconstrained are the pins' input and output delays, which wait for a board.
@@ -99,13 +109,13 @@ design; the clock pin is placer-chosen.
 (STERM) port it must stay under EC #30 less the '651's 1 ns hold. That limit is
 5 ns at 50 MHz, 7 ns at 25 MHz (the IIci) and 11 ns at 20 MHz. Of its 8.65 ns,
 5.2 ns are clock insertion (IBUF 1.5 ns, route to BUFG 1.9 ns, BUFG to the IOB
-1.7 ns) and 3.5 ns the IOB flip-flop and the output buffer. As built, therefore,
+1.7 ns) and 3.5 ns the IOB flip-flop and the output buffer. The clock already
+comes in on an MRCC P pin, so the 1.9 ns is the dedicated route to the BUFGs, not
+a misplaced pin. As built, therefore,
 STERM card reads meet the 68030's hold only at 20 MHz and below. DSACK memory, the
 IIcx's, has no such limit. Ways to close it, none taken yet:
 - an MMCM/PLL deskewing `clk_cpu` (zero-delay feedback), which removes most of the
   5.2 ns. This is a vendor primitive, so it would go in the vendor top only;
-- a clock-capable pin for `clk_cpu`, which removes most of the 1.9 ns route: not
-  enough on its own;
 - an external gate making CLKAB of the data pair from the 68030's CLK and an enable
   from the FPGA, set up half a clock earlier.
 The other controls are timed against 25 ns or more and are comfortable.

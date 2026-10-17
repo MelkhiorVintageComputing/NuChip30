@@ -49,6 +49,10 @@ manual is worth something.
   on both edges (`rd68021_dedge_ff`). Only one side can change at any instant, so the
   result is glitch-free, and every tool infers it correctly. `nc30_capwin` uses it to
   clock an external transceiver register just after each falling edge.
+
+On a 7-series board, every single-ended clock input goes on the **P side of an MRCC
+or SRCC pair**, the pin with the dedicated route to the clock buffers. `make impl`
+checks the placed design and fails otherwise.
 - **A bus pin comes from a flip-flop**, not from a decode of a state register. A decode
   of a multi-bit register glitches when two of its bits change on one edge and the
   decode is true of a code in between, and no RTL simulation shows it. Each strobe is
