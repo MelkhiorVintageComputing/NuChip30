@@ -154,7 +154,9 @@ before the toggle or level that announces it crosses.
   requires the data to stay 6 ns after CLK low at 50 MHz (EC #30; 8 ns at 25 MHz),
   and the '651 needs 1 ns of hold after its clock. The FPGA's clock-to-out plus the
   trace must therefore be under 5 ns at 50 MHz. The testbench board uses 4 ns. DSACK
-  ports hold their data until DS negates, half a clock later.
+  ports hold their data until DS negates, half a clock later. Measured on a Spartan-7
+  xc7s6-1 (doc/implementation.md): 8.65 ns at the slow corner even with the
+  flip-flop in the IOB, so this needs a deskewing PLL or an external gate.
 - **CPU reads:** `x_oeba_d_n` is enabled with DSACK, and the '651's enable delay
   (≤ 13.9 ns) plus the FPGA's output delay must fit before the 68030 latches the data
   one and a half clocks later (30 ns at 50 MHz).

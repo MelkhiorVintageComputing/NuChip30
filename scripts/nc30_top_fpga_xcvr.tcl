@@ -16,3 +16,18 @@ if {[llength $gen_q] > 0} {
     set_max_delay -datapath_only -from [get_clocks nub_gen] -to [get_clocks clk_cpu] 20.000
     puts "NC30: generated NuBus clock declared on $gen_q"
 }
+
+# Every pin 3.3 V CMOS: the 74ACT16651 controls have TTL thresholds (V_IH 2 V,
+# SCAS449A p6), and the NuBus and 68030 lines reach the FPGA through level
+# translation on the board. Pin locations wait for the board.
+set_property IOSTANDARD LVCMOS33 [get_ports *]
+
+# The transceiver clocks and enables are timing-critical board signals: fast
+# edges. x_clkab_d, the clock of a card read's data from a synchronous (STERM)
+# port, has to reach the 74ACT16651 within 68030 EC #30 (6 ns at 50 MHz) less its
+# 1 ns hold after CLK low (doc/design.md "Board timing"): its flip-flop goes into
+# the I/O block.
+set_property SLEW FAST [get_ports x_*]
+set_property DRIVE 16  [get_ports x_*]
+set xab [get_cells -quiet -hier -filter {NAME =~ *u_cpu_master/x_clkab_d_reg}]
+if {[llength $xab] > 0} { set_property IOB TRUE $xab }

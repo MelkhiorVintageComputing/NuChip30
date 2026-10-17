@@ -78,7 +78,8 @@ make stress        # random concurrent traffic, 8 seeds x 4 clocks
                    # make sweep EXT=1 / make stress EXT=1: the external-transceiver variant
 make synth         # Vivado synthesis (xc7a100tcsg324-1); TOP=nc30_top_fpga for the padded top,
                    # TOP=nc30_top_fpga_xcvr for the external-transceiver one
-make impl          # Vivado OOC place and route of nc30_core
+make impl          # Vivado place and route: nc30_core out of context, a *top_fpga* top in
+                   # context (placer-chosen pins); XPART=xc7s6csga225-1 for a small Spartan-7
                    # GENERICS="USE_CLKGEN=1" passes generics to both (EXT_XCVR=1 for the core)
 make lint-quartus  # Quartus analysis and synthesis
 make lint-questa   # Questa vlog + vopt (no vsim licence on this machine)

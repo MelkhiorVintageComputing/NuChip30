@@ -2,9 +2,13 @@
 # Copyright 2026 Romain Dolbeau
 # Source location: https://github.com/MelkhiorVintageComputing/NuChip30
 
-# Vivado place and route, out of context (adapted from RD68021).
+# Vivado place and route (adapted from RD68021).
 #
 #   vivado -mode batch -source scripts/impl.tcl -tclargs <build> <top> <part>
+#
+# The core out of context. A top with pads (*top_fpga*) in context, as synth.tcl
+# does, so that its pins stay I/O buffers; with no board yet the placer chooses the
+# pins and there are no I/O delays, so the result is the logic's and the clocks'.
 
 set build  [lindex $argv 0]
 set top    [lindex $argv 1]
@@ -34,7 +38,11 @@ if {[file exists scripts/${top}.xdc]} {
     read_xdc scripts/nc30.xdc
 }
 
-synth_design -top $top -part $part -mode out_of_context -flatten_hierarchy none {*}$genargs
+if {[string match "*top_fpga*" $top]} {
+    synth_design -top $top -part $part -flatten_hierarchy none {*}$genargs
+} else {
+    synth_design -top $top -part $part -mode out_of_context -flatten_hierarchy none {*}$genargs
+}
 if {[file exists scripts/${top}.tcl]} { source scripts/${top}.tcl }
 opt_design
 place_design
@@ -48,7 +56,7 @@ report_cdc -file $build/impl_cdc.rpt
 write_checkpoint -force $build/${top}_impl.dcp
 
 set fail 0
-foreach clk {clk_cpu nub_clk} {
+foreach clk [get_clocks] {
     set p [get_timing_paths -delay_type max -group $clk -quiet]
     set h [get_timing_paths -delay_type min -group $clk -quiet]
     if {[llength $p] == 0} { puts "NC30: $clk no timing paths"; continue }
@@ -58,7 +66,8 @@ foreach clk {clk_cpu nub_clk} {
     if {$wns < 0 || $whs < 0} { set fail 1 }
 }
 puts "NC30: cells LUT [llength [get_cells -hier -filter {PRIMITIVE_GROUP == LUT}]] \
-     FF [llength [get_cells -hier -filter {PRIMITIVE_GROUP == FLOP_LATCH}]]"
+     FF [llength [get_cells -hier -filter {PRIMITIVE_GROUP == FLOP_LATCH}]] \
+     (LUT cells, not slice LUTs: see impl_utilization.rpt)"
 if {$fail} {
     puts "NC30: TIMING NOT MET"
     exit 1

@@ -67,3 +67,45 @@ implicit nets. Questa (`make lint-questa`): `nc30_top_fpga_xcvr` and `nc30_core`
 Board timing still to be met once there is a board (doc/design.md "Board timing"):
 `x_clkab_d` clock-to-out plus trace under 5 ns at 50 MHz for card reads from STERM
 ports.
+
+## Spartan-7 xc7s6csga225-1, `nc30_top_fpga_xcvr`, in context, routed (2026-10-17)
+
+`make impl TOP=nc30_top_fpga_xcvr XPART=xc7s6csga225-1 [GENERICS=USE_CLKGEN=1]`. The
+smallest Spartan-7. No board yet: the placer chooses the pins, every pin is
+LVCMOS33, and the transceiver controls are FAST slew, 16 mA
+(`scripts/nc30_top_fpga_xcvr.tcl`).
+
+| Variant | Slice LUTs | Registers | Bonded IOB | Routed WNS |
+|---|---|---|---|---|
+| `USE_CLKGEN=0` | 334 (9 %) | 219 | 68 of 100 | `clk_cpu` +6.5 ns (50 MHz), `nub_clk` +15.4 ns |
+| `USE_CLKGEN=1` | 369 (10 %) | 248 | 70 of 100 | `clk_cpu` +7.5 ns, `nub_gen` +15.5 ns, `clk40` +23.6 ns |
+
+All hold slacks are ≥ +0.12 ns. There are no critical warnings. The only checks
+left unconstrained are the pins' input and output delays, which wait for a board.
+
+**Clock-to-pad of the transceiver controls**, from the clock pin to the pad, slow
+corner / fast corner. Measured with a zero output delay on the routed `USE_CLKGEN=0`
+design; the clock pin is placer-chosen.
+
+| Pin | -1 | -2 |
+|---|---|---|
+| `x_clkab_d` (flip-flop in the IOB) | 8.65 / 2.77 ns | 7.71 / 2.77 ns |
+| `x_clkab_a` | 11.0 / 3.4 ns | |
+| `x_oeba_d_n` | 12.1 / 3.5 ns | |
+| `x_clkba_d`, `x_clkba_a` | 11.9, 11.6 / 3.6, 3.5 ns | |
+| `x_oeab_d` | 11.7 / 3.6 ns | |
+
+`x_clkab_d` is the one with a hard limit: for a card read from a synchronous
+(STERM) port it must stay under EC #30 less the '651's 1 ns hold. That limit is
+5 ns at 50 MHz, 7 ns at 25 MHz (the IIci) and 11 ns at 20 MHz. Of its 8.65 ns,
+5.2 ns are clock insertion (IBUF 1.5 ns, route to BUFG 1.9 ns, BUFG to the IOB
+1.7 ns) and 3.5 ns the IOB flip-flop and the output buffer. As built, therefore,
+STERM card reads meet the 68030's hold only at 20 MHz and below. DSACK memory, the
+IIcx's, has no such limit. Ways to close it, none taken yet:
+- an MMCM/PLL deskewing `clk_cpu` (zero-delay feedback), which removes most of the
+  5.2 ns. This is a vendor primitive, so it would go in the vendor top only;
+- a clock-capable pin for `clk_cpu`, which removes most of the 1.9 ns route: not
+  enough on its own;
+- an external gate making CLKAB of the data pair from the 68030's CLK and an enable
+  from the FPGA, set up half a clock earlier.
+The other controls are timed against 25 ns or more and are comfortable.
