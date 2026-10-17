@@ -34,6 +34,7 @@ SRCS := rtl/nc30_rst_sync.sv \
         rtl/nc30_hs.sv \
         rtl/nc30_lanes.sv \
         rtl/nc30_nub_in.sv \
+        rtl/nc30_capwin.sv \
         rtl/nc30_arbiter.sv \
         rtl/nc30_timeout.sv \
         rtl/nc30_nubus_master.sv \
@@ -43,7 +44,8 @@ SRCS := rtl/nc30_rst_sync.sv \
         rtl/nc30_cpu_master.sv \
         rtl/nc30_core.sv \
         rtl/nc30_clkgen.sv \
-        rtl/nc30_top_fpga.sv
+        rtl/nc30_top_fpga.sv \
+        rtl/nc30_top_fpga_xcvr.sv
 
 RTL := $(PKGS) $(SRCS)
 VLT := rtl/nc30.vlt
@@ -51,7 +53,7 @@ VLT := rtl/nc30.vlt
 IVFLAGS := -g2012 -Wall -Wno-timescale
 
 .PHONY: all help dirs lint lint-source lint-iverilog lint-verilator lint-yosys \
-        sim sweep stress print-rtl check synth impl lint-quartus quartus lint-questa clean
+        sim sim-ext sweep stress print-rtl check synth impl lint-quartus quartus lint-questa clean
 
 all: lint
 
@@ -62,8 +64,10 @@ help:
 	@echo "  make check        lint and sim, together"
 	@echo "  make lint         source rules, then iverilog, Verilator and yosys"
 	@echo "  make sim          the directed testbenches (iverilog); TBS=\"a_tb b_tb\" for some"
+	@echo "  make sim-ext      the end-to-end testbenches on the external-transceiver variant"
 	@echo "  make sweep        the CPU-side testbenches at every 68030 clock grade"
 	@echo "  make stress       random concurrent traffic, several seeds and clocks"
+	@echo "                    (EXT=1 for both: the external-transceiver variant)"
 	@echo
 	@echo "Vendor tools:"
 	@echo "  make synth        Vivado synthesis, out of context ($(XPART))"
@@ -93,9 +97,10 @@ lint-source:
 # part-select in an always_ block; they are notes, filtered from what is shown.
 NOTES := ': sorry: .*\(ignored\|all bits will be included\)\.$$'
 
-# Both the core and the FPGA top (with its pads and the clock generator) are
-# elaborated; LINT_TOPS lists them.
-LINT_TOPS ?= nc30_core nc30_top_fpga
+# The core and both FPGA tops (with their pads and the clock generator; the
+# external-transceiver one elaborates the core with EXT_XCVR = 1) are elaborated;
+# LINT_TOPS lists them.
+LINT_TOPS ?= nc30_core nc30_top_fpga nc30_top_fpga_xcvr
 
 lint-iverilog: dirs
 	@for t in $(LINT_TOPS); do \
@@ -136,23 +141,43 @@ lint-yosys: dirs
 TBS ?= $(patsubst sim/tb/%.sv,%,$(wildcard sim/tb/*_tb.sv))
 MODELS := $(wildcard sim/models/*.sv)
 
+# EXT=1 builds the testbenches with NC30_EXT: the bridge is the external-
+# transceiver variant (EXT_XCVR = 1) behind the board of sim/tb/xcvr_board.svh.
+# Its builds and logs are named <tb>.ext.*.
+EXT ?= 0
+ifeq ($(EXT),1)
+SIMDEFS := -DNC30_EXT
+SIMSUF  := .ext
+SIMTAG  := (ext)
+else
+SIMDEFS :=
+SIMSUF  :=
+SIMTAG  :=
+endif
+# The testbenches that put the whole bridge between a 68030 and NuBus.
+EXT_TBS ?= cpu2nubus_tb nubus2cpu_tb stress_tb
+
 sim: dirs
 	@ok=1; for tb in $(TBS); do \
-	  iverilog $(IVFLAGS) -I sim/tb -I sim/models -o $(BUILD)/$$tb.vvp -s $$tb \
-	      $(RTL) $(MODELS) sim/tb/$$tb.sv > $(BUILD)/$$tb.build.log 2>&1 \
-	    || { echo "FAIL: $$tb did not elaborate"; \
-	         grep -v $(NOTES) $(BUILD)/$$tb.build.log; ok=0; continue; }; \
-	  vvp -n $(BUILD)/$$tb.vvp $(PLUSARGS) > $(BUILD)/$$tb.log 2>&1; \
-	  if grep -q '^FAIL' $(BUILD)/$$tb.log; then \
-	    echo "FAIL: $$tb"; grep -E '^  FAIL|^FAIL' $(BUILD)/$$tb.log | head -30; ok=0; \
-	  elif ! grep -q '^PASS' $(BUILD)/$$tb.log; then \
-	    echo "FAIL: $$tb reported no PASS"; tail -20 $(BUILD)/$$tb.log; ok=0; \
+	  b=$(BUILD)/$$tb$(SIMSUF); \
+	  iverilog $(IVFLAGS) $(SIMDEFS) -I sim/tb -I sim/models -o $$b.vvp -s $$tb \
+	      $(RTL) $(MODELS) sim/tb/$$tb.sv > $$b.build.log 2>&1 \
+	    || { echo "FAIL: $$tb $(SIMTAG) did not elaborate"; \
+	         grep -v $(NOTES) $$b.build.log; ok=0; continue; }; \
+	  vvp -n $$b.vvp $(PLUSARGS) > $$b.log 2>&1; \
+	  if grep -q '^FAIL' $$b.log; then \
+	    echo "FAIL: $$tb $(SIMTAG)"; grep -E '^  FAIL|^FAIL' $$b.log | head -30; ok=0; \
+	  elif ! grep -q '^PASS' $$b.log; then \
+	    echo "FAIL: $$tb $(SIMTAG) reported no PASS"; tail -20 $$b.log; ok=0; \
 	  else \
-	    echo "  $$(grep -E '^PASS' $(BUILD)/$$tb.log | head -1)"; \
+	    echo "  $$(grep -E '^PASS' $$b.log | head -1) $(SIMTAG)"; \
 	  fi; \
 	done; test $$ok -eq 1
 
-check: lint sim
+sim-ext:
+	@$(MAKE) --no-print-directory sim EXT=1 TBS="$(EXT_TBS)"
+
+check: lint sim sim-ext
 	@echo "PASS: check"
 
 # Random concurrent traffic: stress_tb over seeds and CPU clock periods.
@@ -161,10 +186,11 @@ STRESS_PERIODS ?= 62.5 40 33.3 20
 stress: dirs
 	@$(MAKE) --no-print-directory sim TBS=stress_tb > /dev/null || true
 	@ok=1; for s in $(STRESS_SEEDS); do for p in $(STRESS_PERIODS); do \
-	  vvp -n $(BUILD)/stress_tb.vvp +seed=$$s +cpu_period=$$p > $(BUILD)/stress.$$s.$$p.log 2>&1; \
-	  if grep -q '^PASS' $(BUILD)/stress.$$s.$$p.log && ! grep -q '^FAIL' $(BUILD)/stress.$$s.$$p.log; then \
-	    echo "  $$(grep '^PASS' $(BUILD)/stress.$$s.$$p.log)"; \
-	  else echo "FAIL: stress_tb seed $$s at $$p ns"; grep FAIL $(BUILD)/stress.$$s.$$p.log | head; ok=0; fi; \
+	  l=$(BUILD)/stress$(SIMSUF).$$s.$$p.log; \
+	  vvp -n $(BUILD)/stress_tb$(SIMSUF).vvp +seed=$$s +cpu_period=$$p > $$l 2>&1; \
+	  if grep -q '^PASS' $$l && ! grep -q '^FAIL' $$l; then \
+	    echo "  $$(grep '^PASS' $$l) $(SIMTAG)"; \
+	  else echo "FAIL: stress_tb $(SIMTAG) seed $$s at $$p ns"; grep FAIL $$l | head; ok=0; fi; \
 	done; done; test $$ok -eq 1
 
 # The clock-domain crossing at every MC68030 speed grade (16, 20, 25, 33, 50 MHz)
@@ -174,10 +200,11 @@ SWEEP_TBS     ?= cpu2nubus_tb nubus2cpu_tb
 sweep: dirs
 	@$(MAKE) --no-print-directory sim TBS="$(SWEEP_TBS)" > /dev/null || true
 	@ok=1; for tb in $(SWEEP_TBS); do for p in $(SWEEP_PERIODS); do \
-	  vvp -n $(BUILD)/$$tb.vvp +cpu_period=$$p > $(BUILD)/$$tb.$$p.log 2>&1; \
-	  if grep -q '^PASS' $(BUILD)/$$tb.$$p.log && ! grep -q '^FAIL' $(BUILD)/$$tb.$$p.log; then \
-	    echo "  $$(grep '^PASS' $(BUILD)/$$tb.$$p.log)"; \
-	  else echo "FAIL: $$tb at $$p ns"; grep FAIL $(BUILD)/$$tb.$$p.log | head; ok=0; fi; \
+	  l=$(BUILD)/$$tb$(SIMSUF).$$p.log; \
+	  vvp -n $(BUILD)/$$tb$(SIMSUF).vvp +cpu_period=$$p > $$l 2>&1; \
+	  if grep -q '^PASS' $$l && ! grep -q '^FAIL' $$l; then \
+	    echo "  $$(grep '^PASS' $$l) $(SIMTAG)"; \
+	  else echo "FAIL: $$tb $(SIMTAG) at $$p ns"; grep FAIL $$l | head; ok=0; fi; \
 	done; done; test $$ok -eq 1
 
 # ---------------------------------------------------------------------------

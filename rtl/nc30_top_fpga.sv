@@ -91,6 +91,7 @@ module nc30_top_fpga #(
   logic        nub_ad_oe, nub_tm_oe, nub_start_n_o, nub_start_oe, nub_ack_n_o, nub_ack_oe;
   logic        nub_rqst_n_o;
   logic [3:0]  nub_arb_n_o;
+  logic [11:0] x_nc;
 
   nc30_core #(.TIMEOUT_CYCLES(TIMEOUT_CYCLES), .IO_WINDOW(IO_WINDOW)) u_core (
       .rst_n(rst_n),
@@ -108,7 +109,11 @@ module nc30_top_fpga #(
       .nub_start_n_i(nub_start_n), .nub_start_n_o(nub_start_n_o), .nub_start_oe(nub_start_oe),
       .nub_ack_n_i(nub_ack_n), .nub_ack_n_o(nub_ack_n_o), .nub_ack_oe(nub_ack_oe),
       .nub_rqst_n_i(nub_rqst_n), .nub_rqst_n_o(nub_rqst_n_o),
-      .nub_arb_n_i(nub_arb_n), .nub_arb_n_o(nub_arb_n_o));
+      .nub_arb_n_i(nub_arb_n), .nub_arb_n_o(nub_arb_n_o),
+      // the external-transceiver outputs, unused here (nc30_top_fpga_xcvr)
+      .x_oeab_a(x_nc[0]), .x_oeab_d(x_nc[1]), .x_clkba_a(x_nc[2]), .x_clkba_d(x_nc[3]),
+      .x_sab_a(x_nc[4]), .x_sab_d(x_nc[5]), .x_oeba_a_n(x_nc[6]), .x_oeba_d_n(x_nc[7]),
+      .x_clkab_a(x_nc[8]), .x_clkab_d(x_nc[9]), .x_sba_a(x_nc[10]), .x_sba_d(x_nc[11]));
 
   // ------------------------------------------------------------- pads
   assign a       = mst_oe   ? a_o       : 'z;
@@ -141,6 +146,6 @@ module nc30_top_fpga #(
   assign nub_ad_dir = nub_ad_oe;
 
   logic unused_ok;
-  assign unused_ok = &{1'b1, clk40, gen_clk, gen_reset_n, cpu_reset_n};
+  assign unused_ok = &{1'b1, clk40, gen_clk, gen_reset_n, cpu_reset_n, x_nc};
 
 endmodule

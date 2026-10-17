@@ -45,8 +45,20 @@
 // Read-modify-write (UM 7.3.3): an access with RMC asserted is a locked request;
 // the NuBus side opens the resource-locked tenure (DCDMF p104). When RMC is seen
 // negated between cycles the tenure is closed, before anything else.
+//
+// External transceivers (EXT_XCVR = 1, doc/design.md "External transceivers"):
+// D31-0 and A23-2 do not reach the FPGA. x_clkab_a loads the CPU's address into
+// the address transceivers when the cycle is latched; d_oe enables the data
+// transceivers' stored B->A path onto D31-0 for a read's answer. A write's data
+// go to NuBus in real time from the CPU's pins, so the NuBus master starts a
+// write only while the CPU is in the cycle (attached), and a re-run write is
+// picked up again only once its DS says the data are on the bus. rdel toggles each
+// time the answer of a NuBus read has been taken (or dropped), freeing the data
+// transceivers' B->A register.
 
-module nc30_cpu_slave (
+module nc30_cpu_slave #(
+    parameter bit EXT_XCVR = 1'b0
+) (
     input  logic        clk,
     input  logic        rst_n,
 
@@ -79,7 +91,12 @@ module nc30_cpu_slave (
     output logic [31:0] req_wdata,
     input  logic        done,          // pulse, response below valid
     input  logic [1:0]  rsp_status,
-    input  logic [31:0] rsp_rdata
+    input  logic [31:0] rsp_rdata,
+
+    // external transceivers (EXT_XCVR)
+    output logic        attached,      // the CPU is in the cycle the request is for
+    output logic        rdel,          // toggle: a read's answer has been taken
+    output logic        x_clkab_a      // load the address transceivers
 );
 
   typedef enum logic [3:0] {
@@ -146,6 +163,13 @@ module nc30_cpu_slave (
   // Nothing is latched again for a re-run (the write data are already in the
   // request), so a write need not wait for its DS here.
   assign same_cycle = sel && (a_i == a_q) && (siz_i == siz_q) && (rw_i == rw_q);
+
+  // The answer of a read request is taken, or dropped: its data are no longer
+  // needed in the transceiver register.
+  logic taken;
+  assign taken = rw_q && (((st == C_TERM) && as_n_i) ||
+                          ((st == C_WAIT) && as_n_i && rsp_ready) ||
+                          ((st == C_ABORT) && rsp_ready));
 
   always_comb begin
     st_nxt         = st;
@@ -265,7 +289,9 @@ module nc30_cpu_slave (
       end
 
       C_RETRIED: begin
-        if (same_cycle) begin
+        if (same_cycle && EXT_XCVR && !rw_q && ds_n_i) begin
+          // a write's data are on the pins once DS is asserted: wait for it
+        end else if (same_cycle) begin
           dsack_oe_nxt = 1'b1;                        // the same cycle again
           dsack_nxt    = 2'b11;
           ciin_nxt     = 1'b0;
@@ -301,6 +327,9 @@ module nc30_cpu_slave (
       done_seen  <= 1'b0;
       rmc_later  <= 1'b0;
       as_q       <= 1'b1;
+      rdel       <= 1'b0;
+      x_clkab_a  <= 1'b0;
+      attached   <= 1'b0;
     end else begin
       st         <= st_nxt;
       rmc_active <= rmc_active_nxt;
@@ -321,6 +350,9 @@ module nc30_cpu_slave (
       berr_n_o   <= berr_nxt;
       halt_n_o   <= halt_nxt;
       done_seen  <= done_seen_nxt;
+      if (taken) rdel <= ~rdel;
+      x_clkab_a  <= latch;
+      attached   <= (st_nxt == C_WAIT);        // crosses domains: from a flop
       // UM 7.5.2: only the first cycle of an RMC sequence may be retried. A
       // cycle has ended when AS rises; any cycle counts, not only ours.
       as_q       <= as_n_i;

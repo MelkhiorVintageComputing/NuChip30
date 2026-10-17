@@ -8,7 +8,8 @@
 //   CPU (68030 model):  random reads/writes of 1, 2, 4 bytes at any offset to the
 //                       NuBus cards in slots $9 and $A; now and then a TAS.
 //   cards $C and $D:    random NuBus transfers (byte, halfword, word) to host RAM
-//                       (32-bit and 16-bit ports) and to the slot $9/$A cards;
+//                       (32-bit and 16-bit ports; NC30_EXT: 32-bit DSACK and
+//                       STERM ports) and to the slot $9/$A cards;
 //                       now and then a resource-locked read-modify-write.
 //
 // Every master owns its own part of every memory, so its reads are predictable
@@ -30,7 +31,9 @@ module stress_tb;
         .berr_n(cpu_berr_n), .halt_n(cpu_halt_n));
 
   `REGION(ram,   4, 1, 1'b0, 32'h0000_0000)
-  `REGION(ram16, 2, 0, 1'b0, 32'h0100_0000)
+  // A 16-bit port; in the external-transceiver variant, which serves cards on
+  // 32-bit ports only, a synchronous (STERM) 32-bit port instead.
+  `REGION(ram16, (DUT_EXT ? 4 : 2), 0, DUT_EXT, 32'h0100_0000)
 
   nubus_card_slave #(.SLOT(4'h9)) u_s9 (.clk(nub_clk), .ad_n(ad_n), .tm_n(tm_n),
       .start_n(start_n), .ack_n(ack_n), .ad_drv(ad_drv), .tm_drv(tm_drv), .ack_drv(ack_drv));

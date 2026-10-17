@@ -15,11 +15,19 @@
 // slave), so the pins are a plain OR of enables and a select of values. A
 // change of driver on a rising edge may glitch for a few ns at the start of a
 // cycle; NuBus samples 75 ns later.
+//
+// External transceivers (EXT_XCVR = 1): the x_* outputs control the B side of the
+// 74ACT16651s (doc/design.md "External transceivers"); ad_oe then covers only the
+// AD31-24 and AD1-0 the FPGA drives itself, in the master's start cycle. ba_busy
+// says the data transceivers' B->A register holds a CPU read's answer that the
+// CPU has not taken: set when the master loads it, cleared when the CPU side's
+// rdel toggle (synchronised) says it is taken.
 
 module nc30_nubus #(
     parameter int TIMEOUT_CYCLES = 256,
     parameter int SLAVE_LIMIT    = 200,
-    parameter bit IO_WINDOW      = 1'b0
+    parameter bit IO_WINDOW      = 1'b0,
+    parameter bit EXT_XCVR       = 1'b0
 ) (
     input  logic        clk,
     input  logic        rst_n,         // synchronous to clk on release
@@ -63,7 +71,16 @@ module nc30_nubus #(
     output logic [31:0] sreq_wdata,
     input  logic        sdone,
     input  logic [1:0]  srsp_status,
-    input  logic [31:0] srsp_rdata
+    input  logic [31:0] srsp_rdata,
+
+    // external transceivers (EXT_XCVR); both inputs synchronised already
+    input  logic        cpu_attached,
+    input  logic        rdel,
+    output logic        x_oeab_a,
+    output logic        x_oeab_d,
+    output logic        x_sab_d,
+    output logic        x_clkba_a,
+    output logic        x_clkba_d
 );
 
   logic [31:0] s_ad;
@@ -94,8 +111,11 @@ module nc30_nubus #(
   logic        m_ack, m_ack_oe;
   logic        m_rqst;
   logic [3:0]  m_arb;
+  logic        m_x_oe_a, m_x_oe_d, m_rcap_en, m_rd_cap;
+  logic        sl_kept, sl_acap_en, sl_dcap_en;
+  logic        ba_busy, rdel_q;
 
-  nc30_nubus_master u_master (
+  nc30_nubus_master #(.EXT_XCVR(EXT_XCVR)) u_master (
       .clk(clk), .rst_n(rst_n), .id(id),
       .s_ad(s_ad), .s_tm(s_tm), .s_ack(s_ack), .s_rqst(s_rqst), .s_busy(s_busy),
       .start_now(start_now), .rqst_now(rqst_now), .arb_bus(arb_bus),
@@ -104,21 +124,24 @@ module nc30_nubus #(
       .rqst_o(m_rqst), .arb_o(m_arb),
       .req(mreq), .req_unlock(mreq_unlock), .req_lock(mreq_lock), .req_addr(mreq_addr),
       .req_tm(mreq_tm), .req_wdata(mreq_wdata),
-      .done(mdone), .rsp_status(mrsp_status), .rsp_rdata(mrsp_rdata));
+      .done(mdone), .rsp_status(mrsp_status), .rsp_rdata(mrsp_rdata),
+      .cpu_attached(cpu_attached), .kept(sl_kept), .x_oe_a(m_x_oe_a), .x_oe_d(m_x_oe_d),
+      .x_sab_d(x_sab_d), .rcap_en(m_rcap_en), .rd_cap(m_rd_cap));
 
   logic [31:0] sl_ad;
   logic        sl_ad_oe;
   logic [1:0]  sl_tm;
   logic        sl_tm_oe, sl_ack, sl_ack_oe;
 
-  nc30_nubus_slave #(.LIMIT(SLAVE_LIMIT), .IO_WINDOW(IO_WINDOW)) u_slave (
+  nc30_nubus_slave #(.LIMIT(SLAVE_LIMIT), .IO_WINDOW(IO_WINDOW), .EXT_XCVR(EXT_XCVR)) u_slave (
       .clk(clk), .rst_n(rst_n),
       .s_ad(s_ad), .s_tm(s_tm), .s_start(s_start), .s_ack(s_ack),
       .ad_o(sl_ad), .ad_oe(sl_ad_oe), .tm_o(sl_tm), .tm_oe(sl_tm_oe),
       .ack_o(sl_ack), .ack_oe(sl_ack_oe),
       .req(sreq), .req_release(sreq_release), .req_lock(sreq_lock), .req_addr(sreq_addr),
       .req_size(sreq_size), .req_rw(sreq_rw), .req_wdata(sreq_wdata),
-      .done(sdone), .rsp_status(srsp_status), .rsp_rdata(srsp_rdata));
+      .done(sdone), .rsp_status(srsp_status), .rsp_rdata(srsp_rdata),
+      .ba_busy(ba_busy), .kept_o(sl_kept), .acap_en(sl_acap_en), .dcap_en(sl_dcap_en));
 
   logic       t_ack;
   logic [1:0] t_tm;
@@ -131,7 +154,7 @@ module nc30_nubus #(
   // Pins. The master, the slave and the timeout never drive the same line in the
   // same cycle (doc/design.md).
   assign ad_n_o    = ~(sl_ad_oe ? sl_ad : m_ad);
-  assign ad_oe     = m_ad_oe | sl_ad_oe;
+  assign ad_oe     = EXT_XCVR ? m_x_oe_a : (m_ad_oe | sl_ad_oe);
   assign tm_n_o    = ~(t_oe ? t_tm : (sl_tm_oe ? sl_tm : m_tm));
   assign tm_oe     = m_tm_oe | sl_tm_oe | t_oe;
   assign start_n_o = ~m_start;
@@ -140,5 +163,24 @@ module nc30_nubus #(
   assign ack_oe    = m_ack_oe | sl_ack_oe | t_oe;
   assign rqst_n_o  = ~m_rqst;
   assign arb_n_o   = ~m_arb;
+
+  // ------------------------------------------------------------- transceivers
+  assign x_oeab_a  = m_x_oe_a;
+  assign x_oeab_d  = m_x_oe_d | sl_ad_oe;
+
+  nc30_capwin u_cap_a (.clk(clk), .rst_n(rst_n), .en(sl_acap_en), .clk_o(x_clkba_a));
+  nc30_capwin u_cap_d (.clk(clk), .rst_n(rst_n), .en(m_rcap_en | sl_dcap_en),
+                       .clk_o(x_clkba_d));
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      ba_busy <= 1'b0;
+      rdel_q  <= 1'b0;
+    end else begin
+      rdel_q <= rdel;
+      if (m_rd_cap)            ba_busy <= 1'b1;
+      else if (rdel != rdel_q) ba_busy <= 1'b0;
+    end
+  end
 
 endmodule

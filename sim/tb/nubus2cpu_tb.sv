@@ -102,19 +102,36 @@ module nubus2cpu_tb;
     u_mD.xfer(32'h0000_0113, RD_WORD, 32'h0, rd, st, 0);
     check(rd[31:16] == 16'hFACE, $sformatf("halfword 1 read %h", rd));
 
-    // --- 2. narrow ports: the bridge runs the dynamic-sizing cycles (UM 7.2.1)
-    c0 = ram16.m.cycles;
-    u_mD.xfer(32'h0100_0040, WR_WORD, 32'h4433_2211, rd, st, 0);
-    u_mD.xfer(32'h0100_0040, RD_WORD, 32'h0, rd, st, 0);
-    check(st == nc30_pkg::ST_COMPLETE && rd == 32'h4433_2211, $sformatf("16-bit port word: %h", rd));
-    check(ram16.m.cycles - c0 == 4, $sformatf("16-bit port: %0d cycles for a word write and read", ram16.m.cycles - c0));
-    check(ram16.m.mem[12'h040] == 8'h11 && ram16.m.mem[12'h043] == 8'h44, "16-bit port bytes");
-    c0 = ram8.m.cycles;
-    u_mD.xfer(32'h0200_0081, WR_WORD, 32'h0000_9988, rd, st, 0);  // halfword 0 at $80
-    u_mD.xfer(32'h0200_0080, RD_WORD, 32'h0, rd, st, 0);
-    check(rd[15:0] == 16'h9988 && ram8.m.mem[12'h080] == 8'h88 && ram8.m.mem[12'h081] == 8'h99,
-          $sformatf("8-bit port halfword: %h", rd));
-    check(ram8.m.cycles - c0 == 6, $sformatf("8-bit port: %0d cycles", ram8.m.cycles - c0));
+    // --- 2. narrow ports: the bridge runs the dynamic-sizing cycles (UM 7.2.1).
+    // The external-transceiver variant cannot move bytes between lanes: a narrow
+    // port's answer ends the access, after its one cycle, with a bus error.
+    if (!DUT_EXT) begin
+      c0 = ram16.m.cycles;
+      u_mD.xfer(32'h0100_0040, WR_WORD, 32'h4433_2211, rd, st, 0);
+      u_mD.xfer(32'h0100_0040, RD_WORD, 32'h0, rd, st, 0);
+      check(st == nc30_pkg::ST_COMPLETE && rd == 32'h4433_2211, $sformatf("16-bit port word: %h", rd));
+      check(ram16.m.cycles - c0 == 4, $sformatf("16-bit port: %0d cycles for a word write and read", ram16.m.cycles - c0));
+      check(ram16.m.mem[12'h040] == 8'h11 && ram16.m.mem[12'h043] == 8'h44, "16-bit port bytes");
+      c0 = ram8.m.cycles;
+      u_mD.xfer(32'h0200_0081, WR_WORD, 32'h0000_9988, rd, st, 0);  // halfword 0 at $80
+      u_mD.xfer(32'h0200_0080, RD_WORD, 32'h0, rd, st, 0);
+      check(rd[15:0] == 16'h9988 && ram8.m.mem[12'h080] == 8'h88 && ram8.m.mem[12'h081] == 8'h99,
+            $sformatf("8-bit port halfword: %h", rd));
+      check(ram8.m.cycles - c0 == 6, $sformatf("8-bit port: %0d cycles", ram8.m.cycles - c0));
+    end else begin
+      c0 = ram16.m.cycles;
+      u_mD.xfer(32'h0100_0040, WR_WORD, 32'h4433_2211, rd, st, 0);
+      check(st == nc30_pkg::ST_ERROR, $sformatf("ext: 16-bit port word write: status %b", st));
+      u_mD.xfer(32'h0100_0040, RD_WORD, 32'h0, rd, st, 0);
+      check(st == nc30_pkg::ST_ERROR, $sformatf("ext: 16-bit port word read: status %b", st));
+      check(ram16.m.cycles - c0 == 2, $sformatf("ext: 16-bit port: %0d cycles, want 2", ram16.m.cycles - c0));
+      c0 = ram8.m.cycles;
+      u_mD.xfer(32'h0200_0081, WR_WORD, 32'h0000_9988, rd, st, 0);
+      check(st == nc30_pkg::ST_ERROR, $sformatf("ext: 8-bit port halfword write: status %b", st));
+      u_mD.xfer(32'h0200_0080, RD_BYTE, 32'h0, rd, st, 0);
+      check(st == nc30_pkg::ST_ERROR, $sformatf("ext: 8-bit port byte read: status %b", st));
+      check(ram8.m.cycles - c0 == 2, $sformatf("ext: 8-bit port: %0d cycles, want 2", ram8.m.cycles - c0));
+    end
 
     // --- 3. a synchronous (STERM) memory
     u_mD.xfer(32'h0300_0020, WR_WORD, 32'hCAFE_F00D, rd, st, 0);

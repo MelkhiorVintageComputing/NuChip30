@@ -35,9 +35,18 @@
 //
 // Lock (DCDMF p104): a request with lock set keeps the bus afterwards, until a
 // release request.
+//
+// External transceivers (EXT_XCVR = 1, doc/design.md "External transceivers"):
+// A23-2 and D31-0 come from the transceivers' B->A registers (the card's address
+// and write data); d_oe and mst_oe enable them. A read's data are loaded into the
+// data transceivers' A->B register by x_clkab_d at the falling edge where d_cap
+// would latch them. The transceivers' lanes are wired, so bytes cannot be moved:
+// only a 32-bit port (DSACK1/0 = L/L or STERM) can be served, and a narrower
+// answer ends the request with a bus error.
 
 module nc30_cpu_master #(
-    parameter int WATCHDOG = 1023
+    parameter int WATCHDOG = 1023,
+    parameter bit EXT_XCVR = 1'b0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -77,7 +86,9 @@ module nc30_cpu_master #(
     input  logic [31:0] req_wdata,    // NuBus lanes
     output logic        done,
     output logic [1:0]  rsp_status,
-    output logic [31:0] rsp_rdata     // NuBus lanes
+    output logic [31:0] rsp_rdata,    // NuBus lanes
+
+    output logic        x_clkab_d     // EXT_XCVR: load the data transceivers
 );
 
   typedef enum logic [3:0] {
@@ -289,7 +300,7 @@ module nc30_cpu_master #(
         d_oe_nxt = 1'b0;
         if ((t_berr || !berr_n_i) && (t_halt || !halt_n_i)) begin
           st_nxt = M_RETRY;
-        end else if (t_berr || !berr_n_i) begin
+        end else if (t_berr || !berr_n_i || (EXT_XCVR && port != 3'd4)) begin
           done_nxt   = 1'b1;
           status_nxt = nc30_pkg::ST_ERROR;
           if (req_lock) st_nxt = M_IDLE;
@@ -379,8 +390,13 @@ module nc30_cpu_master #(
   end
 
   always_ff @(negedge clk or negedge rst_n) begin
-    if (!rst_n)            d_cap <= '0;
-    else if (st == M_S3)   d_cap <= d_i;
+    if (!rst_n) begin
+      d_cap     <= '0;
+      x_clkab_d <= 1'b0;
+    end else begin
+      if (st == M_S3) d_cap <= d_i;
+      x_clkab_d <= (st == M_S3) & req_rw;
+    end
   end
 
   assign rsp_rdata = lanes;

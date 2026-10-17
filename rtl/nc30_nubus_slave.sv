@@ -30,10 +30,23 @@
 // Resource locking (IEEE 3.1.6.2.4; DCDMF p104): an attention-resource-lock cycle
 // sets a flag; host accesses while it is set ask the processor bus to be kept
 // (lock); the attention-null cycle that ends the tenure releases it.
+//
+// External transceivers (EXT_XCVR = 1, doc/design.md "External transceivers"):
+// the card's address is loaded into the address transceivers' B->A register by the
+// capture window acap_en -- every sample edge while idle with nothing in flight,
+// so the last load is the start cycle's -- and a write's data into the data
+// transceivers' B->A register by dcap_en at the data's sample edge. A read's ack
+// cycle is driven by the data transceivers from their A->B register (ad_oe; the
+// processor-bus master loaded it). The data transceivers' B->A register may still
+// hold a CPU read's answer that the CPU has not taken (ba_busy); no card access is
+// passed on until it has, so that a card write cannot overwrite it and a locked
+// tenure cannot keep the processor bus from the CPU that has to take it. The
+// give-up rule still applies while waiting.
 
 module nc30_nubus_slave #(
     parameter int LIMIT     = 200,
-    parameter bit IO_WINDOW = 1'b0
+    parameter bit IO_WINDOW = 1'b0,
+    parameter bit EXT_XCVR  = 1'b0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -61,14 +74,21 @@ module nc30_nubus_slave #(
     output logic [31:0] req_wdata,     // NuBus lanes
     input  logic        done,          // pulse, response below valid
     input  logic [1:0]  rsp_status,    // nc30_pkg::ST_*
-    input  logic [31:0] rsp_rdata      // NuBus lanes
+    input  logic [31:0] rsp_rdata,     // NuBus lanes
+
+    // external transceivers (EXT_XCVR)
+    input  logic        ba_busy,       // a CPU read's answer is still in the register
+    output logic        kept_o,        // the processor bus is kept for a locked tenure
+    output logic        acap_en,       // capture window for the card's address
+    output logic        dcap_en        // capture window for a card write's data
 );
 
   typedef enum logic [2:0] {
     N_IDLE,
     N_WDATA,     // write: waiting for the data's sample edge
     N_WAIT,      // request sent
-    N_ACK        // in our ack cycle
+    N_ACK,       // in our ack cycle
+    N_HOLD       // EXT_XCVR read: waiting for the CPU to take its answer
   } st_e;
 
   st_e st, st_nxt;
@@ -122,6 +142,7 @@ module nc30_nubus_slave #(
   logic        req_nxt, release_nxt, lock_nxt;
   logic        latch, latch_wdata;
   logic        rw_q;
+  logic        dcap_nxt;
 
   always_comb begin
     st_nxt       = st;
@@ -140,6 +161,7 @@ module nc30_nubus_slave #(
     lock_nxt     = req_lock;
     latch        = 1'b0;
     latch_wdata  = 1'b0;
+    dcap_nxt     = 1'b0;
 
     // An answer comes back: the one being waited for, or an abandoned one.
     if (done) begin
@@ -179,7 +201,10 @@ module nc30_nubus_slave #(
           end else begin
             latch = 1'b1;
             if (s_tm[1] == nc30_pkg::TM1_WRITE) begin
-              st_nxt = N_WDATA;
+              st_nxt   = N_WDATA;
+              dcap_nxt = ~ba_busy;
+            end else if (EXT_XCVR && ba_busy) begin
+              st_nxt   = N_HOLD;
             end else begin
               st_nxt      = N_WAIT;
               req_nxt     = 1'b1;
@@ -200,14 +225,40 @@ module nc30_nubus_slave #(
       end
 
       N_WDATA: begin
-        // s_ad is the data sampled at S2 (IEEE 3.1.3.4.2).
-        latch_wdata = 1'b1;
-        st_nxt      = N_WAIT;
-        req_nxt     = 1'b1;
-        release_nxt = 1'b0;
-        lock_nxt    = locked;
-        kept_nxt    = kept | locked;
-        outst_nxt   = 1'b1;
+        // s_ad is the data sampled at S2 (IEEE 3.1.3.4.2). EXT_XCVR: the data
+        // transceivers loaded them at the same edge if dcap_en was set; if not,
+        // the register was busy, and the data are still on AD until the ack.
+        if (!EXT_XCVR || dcap_en) begin
+          latch_wdata = 1'b1;
+          st_nxt      = N_WAIT;
+          req_nxt     = 1'b1;
+          release_nxt = 1'b0;
+          lock_nxt    = locked;
+          kept_nxt    = kept | locked;
+          outst_nxt   = 1'b1;
+        end else if (cyc == LAST) begin
+          st_nxt  = N_ACK;                         // give up; nothing in flight
+          tm_nxt  = nc30_pkg::ST_TRYAGAIN;
+          ack_nxt = 1'b1;
+        end else begin
+          dcap_nxt = ~ba_busy;
+        end
+      end
+
+      N_HOLD: begin
+        if (!ba_busy) begin
+          st_nxt      = N_WAIT;
+          req_nxt     = 1'b1;
+          release_nxt = 1'b0;
+          lock_nxt    = locked;
+          kept_nxt    = kept | locked;
+          outst_nxt   = 1'b1;
+        end else if (cyc == LAST) begin
+          st_nxt    = N_ACK;                       // give up; nothing in flight
+          tm_nxt    = nc30_pkg::ST_TRYAGAIN;
+          ack_nxt   = 1'b1;
+          ad_oe_nxt = 1'b1;
+        end
       end
 
       N_WAIT: begin
@@ -257,6 +308,8 @@ module nc30_nubus_slave #(
       req_rw      <= 1'b1;
       req_wdata   <= '0;
       rw_q        <= 1'b1;
+      acap_en     <= 1'b0;
+      dcap_en     <= 1'b0;
     end else begin
       st          <= st_nxt;
       locked      <= locked_nxt;
@@ -281,7 +334,11 @@ module nc30_nubus_slave #(
         rw_q     <= ~s_tm[1];
       end
       if (latch_wdata) req_wdata <= s_ad;
+      acap_en     <= (st_nxt == N_IDLE) & ~outst_nxt;
+      dcap_en     <= dcap_nxt;
     end
   end
+
+  assign kept_o = kept;
 
 endmodule

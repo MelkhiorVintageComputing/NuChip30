@@ -5,6 +5,13 @@
 // host_region -- one host_mem on the shared 68030 bus nets: its data, DSACK and
 // STERM driven only while it is selected, BERR and HALT open collector. The
 // memory itself is the instance m (testbenches reach m.mem, m.berr_rt, ...).
+//
+// Read data reach the pins DHOLD after host_mem produces them, so that they stay
+// valid that long after the clock edge where host_mem moves on: MC68030 EC #30,
+// "Clock Low to Data-In Invalid (Synchronous Hold)", at least 6 ns at 50 MHz (8 at
+// 25 MHz). host_mem itself changes its synchronous data at that very edge. The
+// delay is well inside #31 (DSACK asserted to data valid, 13 ns at 50 MHz) and
+// #29A (data off within 20 ns of AS negated).
 
 `timescale 1ns/1ps
 
@@ -12,7 +19,8 @@ module host_region #(
     parameter int          PORT_BYTES = 4,
     parameter int          WAITS      = 0,
     parameter bit          SYNC       = 1'b0,
-    parameter logic [31:0] BASE       = 32'h0
+    parameter logic [31:0] BASE       = 32'h0,
+    parameter real         DHOLD      = 6.0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -40,7 +48,7 @@ module host_region #(
       .d_o(d_o), .d_oe(d_oe), .dsack_n_o(dsack), .sterm_n_o(sterm), .cback_n_o(cback),
       .ciin_n_o(ciin), .sel_o(sel), .berr_n_o(berr), .halt_n_o(halt));
 
-  assign d       = d_oe ? d_o   : 'z;
+  assign #(DHOLD) d = d_oe ? d_o : 'z;
   assign dsack_n = sel  ? dsack : 'z;
   assign sterm_n = sel  ? sterm : 1'bz;
   assign berr_n  = berr ? 1'bz  : 1'b0;

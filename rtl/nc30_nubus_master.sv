@@ -34,8 +34,25 @@
 // start cycle; START is driven unasserted in the cycle after a start cycle; START
 // and ACK are driven unasserted in the cycle after an attention cycle, and ACK in
 // the cycle after the ack cycle while this module is still the owner.
+//
+// External transceivers (EXT_XCVR = 1, doc/design.md "External transceivers"):
+// AD is not driven from here except AD31-24 and AD1-0 of the start cycle; x_oe_a
+// enables the address transceivers (AD23-2) in the start cycle, x_oe_d the data
+// transceivers in a write's data cycles, with x_sab_d = 0 so that they pass the
+// CPU's D31-0 through in real time. A read's ack-cycle data are loaded into the
+// data transceivers' B->A register by the capture window rcap_en (every sample
+// edge from cycle 2 to the ack cycle); rd_cap pulses when that has happened. Two
+// conditions hold a request back, and withdraw from arbitration if they fall
+// while contending:
+//   a write starts only while the CPU is attached to it (cpu_attached), since its
+//     data come straight from the CPU's pins;
+//   a read starts only while no card holds a resource-locked tenure with the
+//     processor bus kept (kept): its data stay in the transceiver register until
+//     the CPU takes them, which it cannot do while the bus is kept.
 
-module nc30_nubus_master (
+module nc30_nubus_master #(
+    parameter bit EXT_XCVR = 1'b0
+) (
     input  logic        clk,
     input  logic        rst_n,
     input  logic [3:0]  id,             // logical slot ID
@@ -72,7 +89,17 @@ module nc30_nubus_master (
     input  logic [31:0] req_wdata,      // already on NuBus lanes
     output logic        done,           // one-clock pulse
     output logic [1:0]  rsp_status,     // ack status, logical (nc30_pkg::ST_*)
-    output logic [31:0] rsp_rdata       // AD31-0 of the ack cycle, logical
+    output logic [31:0] rsp_rdata,      // AD31-0 of the ack cycle, logical
+
+    // external transceivers (EXT_XCVR)
+    input  logic        cpu_attached,   // the CPU is in the cycle (synchronised)
+    input  logic        kept,           // nc30_nubus_slave keeps the processor bus
+    output logic        x_oe_a,         // address transceivers drive AD23-2
+    output logic        x_oe_d,         // data transceivers drive AD31-0
+    output logic        x_sab_d,        // 0: real-time A->B on the data transceivers
+    output logic        rcap_en,        // capture window for the read data
+    output logic        rd_cap          // a read's ack-cycle data were loaded at the
+                                        // falling edge just past (combinational)
 );
 
   typedef enum logic [2:0] {
@@ -102,6 +129,17 @@ module nc30_nubus_master (
   logic        rqst_nxt;
   logic        done_nxt;
   logic        capture;
+  logic        x_oe_a_nxt, x_oe_d_nxt;
+
+  // EXT_XCVR: may this request start now? Unlock and attention-only work never
+  // waits.
+  // The last load was the ack cycle's: whoever decides at this rising edge must
+  // already count the register as taken, so this is not registered.
+  assign rd_cap = capture & (req_tm[1] != nc30_pkg::TM1_WRITE);
+
+  logic        ready;
+  assign ready = !EXT_XCVR || req_unlock ||
+                 ((req_tm[1] == nc30_pkg::TM1_WRITE) ? cpu_attached : !kept);
 
   // Falling-edge arbitration state.
   logic [1:0]  cnt;                    // sample edges until the contest settles
@@ -133,6 +171,8 @@ module nc30_nubus_master (
         won <= arb_en & grant;
       else if ((st == ST_ADDR || st == ST_ATT) && !keep)
         won <= 1'b0;
+      else if (EXT_XCVR && st == ST_IDLE && !want && !keep)
+        won <= 1'b0;                                  // withdrawn (EXT_XCVR)
 
       // IEEE 3.1.6.4.2 S1: drive ARB right after a sample edge with RQST
       // unasserted; Sn: stop at our own start cycle's sample edge.
@@ -140,6 +180,8 @@ module nc30_nubus_master (
         arb_en <= 1'b1;
       else if ((st == ST_ADDR || st == ST_ATT) && !keep)
         arb_en <= 1'b0;
+      else if (EXT_XCVR && st == ST_IDLE && !want && !keep)
+        arb_en <= 1'b0;                               // withdrawn (EXT_XCVR)
     end
   end
 
@@ -164,12 +206,23 @@ module nc30_nubus_master (
     rqst_nxt       = rqst_o | (want & arb_en);       // D2: RQST follows ARB
     done_nxt       = 1'b0;
     capture        = 1'b0;
+    x_oe_a_nxt     = 1'b0;
+    x_oe_d_nxt     = 1'b0;
 
     unique case (st)
       ST_IDLE, ST_ARB: begin
         if (pending) begin
           if (req_unlock && !tenure) begin
             done_nxt = 1'b1;                          // nothing to unlock
+          end else if (!ready) begin
+            // EXT_XCVR: not yet. Withdraw from the contest, unless a locked
+            // tenure of our own holds the bus (no card can then have made the
+            // CPU let go of its cycle).
+            if (!tenure) begin
+              st_nxt   = ST_IDLE;
+              want_nxt = 1'b0;
+              rqst_nxt = 1'b0;
+            end
           end else if (go || (st == ST_IDLE && !tenure && !req_lock && !req_unlock &&
                                 owner && !s_rqst && !s_busy)) begin
             // Issue: our start or attention cycle begins at this edge.
@@ -198,6 +251,7 @@ module nc30_nubus_master (
               tm_nxt       = req_tm;
               ad_nxt       = req_addr;
               ad_oe_nxt    = 1'b1;
+              x_oe_a_nxt   = 1'b1;
               keep_nxt     = tenure;
             end
             rqst_nxt = keep_nxt;                      // IEEE p38 Dn: quit RQST
@@ -213,21 +267,26 @@ module nc30_nubus_master (
         // on all of AD (IEEE 3.1.3.4.2), a read releases AD.
         start_oe_nxt = 1'b1;
         if (req_tm[1] == nc30_pkg::TM1_WRITE) begin
-          st_nxt    = ST_WDATA;
-          ad_nxt    = req_wdata;
-          ad_oe_nxt = 1'b1;
+          st_nxt     = ST_WDATA;
+          ad_nxt     = req_wdata;
+          ad_oe_nxt  = 1'b1;
+          x_oe_d_nxt = 1'b1;
         end else begin
           st_nxt    = ST_RWAIT;
         end
       end
 
       ST_WDATA, ST_RWAIT: begin
-        if (st == ST_WDATA) ad_oe_nxt = 1'b1;
+        if (st == ST_WDATA) begin
+          ad_oe_nxt  = 1'b1;
+          x_oe_d_nxt = 1'b1;
+        end
         if (s_ack) begin
           // The ack cycle was the one that just ended. Dn+1: the master releases
           // AD; the owner keeps ACK determinate (IEEE 3.1.3.4) unless another
           // module's contest has already settled and it owns the bus now.
           ad_oe_nxt  = 1'b0;
+          x_oe_d_nxt = 1'b0;
           capture    = 1'b1;
           done_nxt   = 1'b1;
           st_nxt     = ST_POST;
@@ -274,6 +333,10 @@ module nc30_nubus_master (
       done       <= 1'b0;
       rsp_status <= '0;
       rsp_rdata  <= '0;
+      x_oe_a     <= 1'b0;
+      x_oe_d     <= 1'b0;
+      x_sab_d    <= 1'b1;
+      rcap_en    <= 1'b0;
     end else begin
       st         <= st_nxt;
       tenure     <= tenure_nxt;
@@ -291,6 +354,10 @@ module nc30_nubus_master (
       ack_oe     <= ack_oe_nxt;
       rqst_o     <= rqst_nxt;
       done       <= done_nxt;
+      x_oe_a     <= x_oe_a_nxt;
+      x_oe_d     <= x_oe_d_nxt;
+      x_sab_d    <= ~x_oe_d_nxt;
+      rcap_en    <= (st_nxt == ST_RWAIT);
       if (req)           pending <= 1'b1;
       else if (done_nxt) pending <= 1'b0;
       if (capture) begin

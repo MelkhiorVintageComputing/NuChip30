@@ -21,3 +21,4 @@ lint_off -rule UNUSEDPARAM -file "*rtl/nc30_pkg.sv"
 // into a pad in nc30_top_fpga the loop closes through the pad, as it does on a
 // real backplane, and settles within the two-clock contest.
 lint_off -rule UNOPTFLAT -file "*rtl/nc30_top_fpga.sv" -match "*nub_arb_n*"
+lint_off -rule UNOPTFLAT -file "*rtl/nc30_top_fpga_xcvr.sv" -match "*nub_arb_n*"
