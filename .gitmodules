@@ -1,0 +1,6 @@
+[submodule "Inputs/MC68030_Doc_More_Readable"]
+	path = Inputs/MC68030_Doc_More_Readable
+	url = https://github.com/MelkhiorVintageComputing/MC68030_Doc_More_Readable
+[submodule "Inputs/NuBusFPGA"]
+	path = Inputs/NuBusFPGA
+	url = https://github.com/MelkhiorVintageComputing/NuBusFPGA
